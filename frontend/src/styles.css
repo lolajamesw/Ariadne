@@ -1,11 +1,11 @@
 :root {
   --bg: #f6f7fb; --panel: #ffffff; --panel-2: #f1f3f9; --text: #1d2433; --muted: #6b7489; --border: #dfe3ec;
-  --accent: #4f46e5; --accent-soft: #e9e8fd; --danger: #c62828; --warn: #b26a00; --dot: #d5d9e4;
+  --ok: #1f8f4e; --accent: #4f46e5; --accent-soft: #e9e8fd; --danger: #c62828; --warn: #b26a00; --dot: #d5d9e4;
   --code-hl: rgba(79, 70, 229, 0.14); --shadow: 0 1px 3px rgba(20, 30, 60, 0.08), 0 6px 18px rgba(20, 30, 60, 0.06);
 }
 [data-theme='dark'] {
   --bg: #14161b; --panel: #1b1d23; --panel-2: #232630; --text: #e6e8ee; --muted: #9099ad; --border: #2f3441;
-  --accent: #8b8bff; --accent-soft: #2a2b4d; --danger: #ff7b7b; --warn: #f0b35a; --dot: #2a2e3a;
+  --ok: #5fd08a; --accent: #8b8bff; --accent-soft: #2a2b4d; --danger: #ff7b7b; --warn: #f0b35a; --dot: #2a2e3a;
   --code-hl: rgba(139, 139, 255, 0.2); --shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
 }
 * { box-sizing: border-box; }
@@ -39,7 +39,7 @@ h1 { font-size: 30px; margin: 0 0 8px; } h2 { font-size: 18px; margin: 0; } h3 {
 .search-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-bottom: 8px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
 .search-filters select { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 2px 6px; }
 .scope { margin-left: auto; display: flex; gap: 4px; }
-.search-row { display: grid; grid-template-columns: 22px auto 1fr; gap: 8px; align-items: baseline; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.search-row { display: grid; grid-template-columns: 22px auto 1fr repeat(3, auto); gap: 8px; align-items: baseline; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
 .search-row.active { background: var(--accent-soft); }
 .search-row .name { font-weight: 600; } .search-row .route { color: var(--muted); font-size: 12px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-empty { padding: 10px; color: var(--muted); }
@@ -117,3 +117,46 @@ input[type=text], .start input { flex: 1; padding: 9px 11px; border: 1px solid v
 .canvas-content svg g.ar-focus rect, .canvas-content svg g.ar-focus polygon { stroke: var(--accent) !important; stroke-width: 3.5px !important; }
 .note { background: var(--panel-2); border-left: 3px solid #d98a00; border-radius: 4px; padding: 8px 10px; font-size: 12.5px; margin: 8px 0; }
 .list-row:disabled { opacity: .55; cursor: default; }
+
+/* ---- Part 4: comments, notes, tags ---- */
+.tabs { display: flex; gap: 2px; margin: -4px -4px 12px; border-bottom: 1px solid var(--border); position: sticky; top: -16px; background: var(--panel); padding-top: 4px; z-index: 2; }
+.tab { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; cursor: pointer; color: var(--muted); font-weight: 600; }
+.tab.on { color: var(--accent); border-bottom-color: var(--accent); }
+.link-btn.plain:hover { color: var(--accent); }
+.filter-row { display: flex; gap: 6px; margin: 8px 0; }
+.pad-v { padding: 8px 0; }
+.thread { border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 10px; background: var(--panel); }
+.thread.resolved { background: var(--panel-2); opacity: .85; }
+.cmt + .cmt { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.cmt.reply { margin-left: 12px; }
+.cmt-text { white-space: pre-wrap; word-break: break-word; margin-top: 2px; }
+.thread-actions { display: flex; gap: 14px; margin-top: 6px; }
+.thread-actions .link-btn { padding-top: 0; }
+.composer { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+textarea, .tag-input { width: 100%; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; resize: vertical; }
+textarea:focus, .tag-input:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+.composer .btn { align-self: flex-end; }
+.chip.done { background: transparent; border-color: var(--ok); color: var(--ok); margin-left: 8px; }
+.chip.tag.user { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); }
+.chip .x { background: none; border: 0; cursor: pointer; color: var(--muted); padding: 0 0 0 4px; font-size: 13px; line-height: 1; } .chip .x:hover { color: var(--danger); }
+.chips.presets { margin-top: 6px; } .tag-input { margin-top: 2px; }
+.note-input { margin-bottom: 6px; }
+.row { display: flex; align-items: center; gap: 12px; }
+.row .link-btn { padding-top: 0; }
+
+/* canvas overlays: badges, tag pills, note markers, the detached diagram-comment node */
+.canvas-content svg .ar-overlay { pointer-events: all; }
+.canvas-content svg .ar-badge { cursor: pointer; }
+.canvas-content svg .ar-badge circle { stroke-width: 2px; }
+.canvas-content svg .ar-badge text, .canvas-content svg .ar-note text, .canvas-content svg .ar-pill text { text-anchor: middle; dominant-baseline: central; font: 700 11px system-ui, sans-serif; }
+.canvas-content svg .ar-badge-own circle { fill: var(--accent); stroke: var(--panel); } .canvas-content svg .ar-badge-own text { fill: #fff; }
+.canvas-content svg .ar-badge-sub circle { fill: var(--panel); stroke: var(--accent); } .canvas-content svg .ar-badge-sub text { fill: var(--accent); }
+.canvas-content svg .ar-badge-done circle { fill: var(--panel); stroke: var(--ok); } .canvas-content svg .ar-badge-done text { fill: var(--ok); }
+.canvas-content svg .ar-pill text { text-anchor: start; font-weight: 600; font-size: 10px; fill: var(--text); }
+.canvas-content svg .ar-note circle { fill: var(--panel); stroke: var(--muted); stroke-width: 1px; } .canvas-content svg .ar-note text { fill: var(--muted); font-size: 10px; }
+/* the selected/focus styles restyle every rect inside a node; keep the overlay pills out of that (higher specificity wins) */
+.canvas-content svg g.node g.ar-overlay rect, .canvas-content svg g.cluster g.ar-overlay rect { fill: var(--panel) !important; stroke: var(--border) !important; stroke-width: 1px !important; stroke-dasharray: none !important; }
+.canvas-content svg g.ar-overlay.ar-dc { cursor: pointer; }
+.canvas-content svg g.ar-dc rect { fill: var(--panel); stroke: var(--accent); stroke-width: 1.5px; stroke-dasharray: 5 3; }
+.canvas-content svg g.ar-dc.done rect { stroke: var(--ok); }
+.canvas-content svg g.ar-dc text { text-anchor: middle; dominant-baseline: central; font: 600 12px system-ui, sans-serif; fill: var(--text); }

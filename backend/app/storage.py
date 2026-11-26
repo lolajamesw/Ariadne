@@ -42,6 +42,23 @@ def save_model(owner: str, repo: str, model: dict) -> None:
     write_json(repo_dir(owner, repo) / "model.json", model)
 
 
+def load_comments(owner: str, repo: str) -> dict:
+    return read_json(repo_dir(owner, repo) / "comments.json") or {"threads": {}}
+
+
+def save_comments(owner: str, repo: str, data: dict) -> None:
+    write_json(repo_dir(owner, repo) / "comments.json", data)
+
+
+def load_notes(owner: str, repo: str) -> dict:
+    """notes.json holds notes and user tags, both keyed by stable element id."""
+    return read_json(repo_dir(owner, repo) / "notes.json") or {"notes": {}, "tags": {}}
+
+
+def save_notes(owner: str, repo: str, data: dict) -> None:
+    write_json(repo_dir(owner, repo) / "notes.json", data)
+
+
 def list_repos() -> list[dict]:
     out = []
     if not config.DATA_DIR.exists():

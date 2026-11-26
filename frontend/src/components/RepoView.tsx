@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, enc } from '../api';
 import { renderMermaid } from '../mermaidRender';
-import type { DiagramResponse } from '../types';
+import { useAnnotations } from '../annotations';
+import type { Badge, DiagramResponse, Mark } from '../types';
 import Canvas, { CanvasHandle, NodeAction } from './Canvas';
 import Inspector from './Inspector';
 import SourceModal from './SourceModal';
@@ -10,10 +11,11 @@ type Props = {
   owner: string; repo: string; diagramId: string; dark: boolean; ceilingVersion: number;
   focus: { id: string; nonce: number } | null;
   onNavigate: (diagramId: string) => void; onHome: () => void; onDiagram: (id: string) => void;
+  onAnnotationsChanged: () => void;   // tells the search box to refetch its index (annotations are searchable)
 };
 type Src = { path: string; start?: number; end?: number } | null;
 
-export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion, focus, onNavigate, onHome, onDiagram }: Props) {
+export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion, focus, onNavigate, onHome, onDiagram, onAnnotationsChanged }: Props) {
   const [data, setData] = useState<DiagramResponse | null>(null);
   const [svg, setSvg] = useState('');
   const [error, setError] = useState('');
@@ -25,6 +27,35 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
   const [resetCount, setResetCount] = useState(0);
   const [source, setSource] = useState<Src>(null);
   const canvas = useRef<CanvasHandle>(null);
+  // Comments, notes and tags. `plan` stays null until edit mode (Part 5) can scope new comments to a plan.
+  const annotations = useAnnotations(owner, repo, null, onAnnotationsChanged);
+  const [tabReq, setTabReq] = useState<{ tab: 'details' | 'comments'; nonce: number } | null>(null);
+  const openComments = (id: string | null) => { setSelected(id); setTabReq({ tab: 'comments', nonce: Date.now() }); };
+
+  const { badges, marks, diagramComment } = useMemo(() => {
+    const badges: Record<string, Badge> = {}, marks: Record<string, Mark> = {};
+    const ann = annotations.data;
+    const dg = data?.diagram;
+    if (!ann || !dg) return { badges, marks, diagramComment: null as Badge | null };
+    const total = (id: string) => {
+      const c = ann.counts[id];
+      return c ? { open: c.ownOpen + c.subOpen, resolved: c.ownResolved + c.subResolved, own: c.ownOpen > 0 } : null;
+    };
+    for (const n of dg.nodes) {
+      const b = total(n.id);
+      if (b && (b.open || b.resolved)) badges[n.id] = b;
+      const tags = ann.tags[n.id] ?? [], note = !!ann.notes[n.id];
+      if (tags.length || note) marks[n.id] = { tags, note };
+    }
+    for (const g of dg.groups) {   // a group badge is the sum of its members, so a collapsed group never hides a discussion
+      const sum: Badge = { open: 0, resolved: 0, own: false };
+      for (const m of g.members) { const b = badges[m]; if (b) { sum.open += b.open; sum.resolved += b.resolved; sum.own = sum.own || b.own; } }
+      if (sum.open || sum.resolved) badges[g.id] = sum;
+    }
+    const mine = ann.threads.filter((t) => t.target.type === 'diagram' && t.target.id === dg.id);
+    const dc: Badge | null = mine.length ? { open: mine.filter((t) => t.status === 'open').length, resolved: mine.filter((t) => t.status === 'resolved').length, own: true } : null;
+    return { badges, marks, diagramComment: dc };
+  }, [annotations.data, data]);
   const req = useRef(0);
   const expandedKey = [...expanded].sort().join(',');
 
@@ -107,7 +138,9 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
           {loading && <div className="loading">Drawing…</div>}
           {data && (
             <Canvas ref={canvas} svg={svg} idMap={data.idMap} selectedId={selected} highlightId={highlight} nodeClasses={data.classes ?? {}} focusNonce={focusNonce}
-                    fitKey={`${diagramId}#${resetCount}`} onSelect={setSelected} onOpen={open} actionsFor={actionsFor} />
+                    fitKey={`${diagramId}#${resetCount}`} onSelect={setSelected} onOpen={open} actionsFor={actionsFor}
+                    badges={badges} marks={marks} diagramComment={diagramComment}
+                    onBadge={(id) => openComments(id)} onDiagramComment={() => openComments(null)} />
           )}
           {d && (
             <div className="statusbar">
@@ -118,7 +151,8 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
         </div>
         {data && <Inspector owner={owner} repo={repo} data={data} selectedId={selected} expanded={expanded}
                             onDive={onNavigate} onSource={(path, start, end) => setSource({ path, start, end })}
-                            onToggleGroup={toggleGroup} onSelect={setSelected} />}
+                            onToggleGroup={toggleGroup} onSelect={setSelected}
+                            annotations={annotations} openTab={tabReq} />}
       </div>
       {source && <SourceModal owner={owner} repo={repo} dark={dark} {...source} onClose={() => setSource(null)} />}
     </div>

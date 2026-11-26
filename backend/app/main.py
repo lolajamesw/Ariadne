@@ -7,7 +7,7 @@ from urllib.parse import unquote
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 
-from . import config, flows, github, ingest, levels, mermaid, search, storage
+from . import annotations, config, flows, github, ingest, levels, mermaid, search, storage
 from .ids import mermaid_id
 
 app = FastAPI(title="Ariadne demo API")
@@ -17,6 +17,33 @@ _views_cache: dict[tuple, levels.Views] = {}
 class UrlBody(BaseModel):
     url: str
     confirmed: bool = False
+
+
+class TargetBody(BaseModel):
+    type: str
+    id: str
+
+
+class NewThreadBody(BaseModel):
+    target: TargetBody
+    text: str
+    plan: str | None = None      # set by edit mode (Part 5) while a plan is active; None = global comment
+
+
+class TextBody(BaseModel):
+    text: str
+
+
+class NoteBody(BaseModel):
+    text: str = ""      # empty text deletes the note
+
+
+class StatusBody(BaseModel):
+    status: str
+
+
+class TagsBody(BaseModel):
+    tags: list[str]
 
 
 class SettingsBody(BaseModel):
@@ -199,9 +226,79 @@ async def source(owner: str, repo: str, path: str, start: int | None = None, end
 
 
 @app.get("/api/repos/{owner}/{repo}/search-index")
-def search_index(owner: str, repo: str):
+def search_index(owner: str, repo: str, plan: str | None = None):
     model, v = _views(owner, repo)
-    return search.build_index(model, v, _breadcrumb)
+    threads = annotations.visible_threads(storage.load_comments(owner, repo), plan)
+    ann = annotations.search_annotations(threads, storage.load_notes(owner, repo))
+    return search.build_index(model, v, _breadcrumb, ann)
+
+
+# ---------------------------------------------------------------- comments, notes, tags (spec section 8)
+def _annotations_payload(owner: str, repo: str, plan: str | None) -> dict:
+    _, v = _views(owner, repo)
+    threads = annotations.visible_threads(storage.load_comments(owner, repo), plan)
+    notes = storage.load_notes(owner, repo)
+    return {"threads": threads, "notes": notes.get("notes", {}), "tags": notes.get("tags", {}),
+            "counts": annotations.compute_counts(threads, v), "presets": annotations.PRESET_TAGS}
+
+
+def _mutate(fn):
+    """Run an annotation edit, mapping validation errors to HTTP errors."""
+    try:
+        return fn()
+    except annotations.AnnotationError as e:
+        raise HTTPException(400, str(e))
+    except KeyError:
+        raise HTTPException(404, "Unknown comment thread")
+
+
+@app.get("/api/repos/{owner}/{repo}/annotations")
+def get_annotations(owner: str, repo: str, plan: str | None = None):
+    _model(owner, repo)
+    return _annotations_payload(owner, repo, plan)
+
+
+@app.post("/api/repos/{owner}/{repo}/comments")
+def add_thread(owner: str, repo: str, body: NewThreadBody):
+    _model(owner, repo)
+    data = storage.load_comments(owner, repo)
+    _mutate(lambda: annotations.new_thread(data, body.target.model_dump(), body.text, body.plan))
+    storage.save_comments(owner, repo, data)
+    return _annotations_payload(owner, repo, body.plan)
+
+
+@app.post("/api/repos/{owner}/{repo}/comments/{thread_id}/reply")
+def reply_thread(owner: str, repo: str, thread_id: str, body: TextBody, plan: str | None = None):
+    data = storage.load_comments(owner, repo)
+    _mutate(lambda: annotations.reply(data, thread_id, body.text))
+    storage.save_comments(owner, repo, data)
+    return _annotations_payload(owner, repo, plan)
+
+
+@app.post("/api/repos/{owner}/{repo}/comments/{thread_id}/status")
+def thread_status(owner: str, repo: str, thread_id: str, body: StatusBody, plan: str | None = None):
+    data = storage.load_comments(owner, repo)
+    _mutate(lambda: annotations.set_status(data, thread_id, body.status))
+    storage.save_comments(owner, repo, data)
+    return _annotations_payload(owner, repo, plan)
+
+
+@app.put("/api/repos/{owner}/{repo}/notes/{element_id:path}")
+def put_note(owner: str, repo: str, element_id: str, body: NoteBody, plan: str | None = None):
+    _model(owner, repo)
+    notes = storage.load_notes(owner, repo)
+    _mutate(lambda: annotations.set_note(notes, unquote(element_id), body.text))
+    storage.save_notes(owner, repo, notes)
+    return _annotations_payload(owner, repo, plan)
+
+
+@app.put("/api/repos/{owner}/{repo}/tags/{element_id:path}")
+def put_tags(owner: str, repo: str, element_id: str, body: TagsBody, plan: str | None = None):
+    _model(owner, repo)
+    notes = storage.load_notes(owner, repo)
+    _mutate(lambda: annotations.set_tags(notes, unquote(element_id), body.tags))
+    storage.save_notes(owner, repo, notes)
+    return _annotations_payload(owner, repo, plan)
 
 
 # Serve the built frontend (npm run build) from the same port when present.

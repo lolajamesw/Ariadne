@@ -1,19 +1,35 @@
 import { useEffect, useState } from 'react';
 import { api, enc } from '../api';
-import type { ComponentDetail, DGroup, DNode, DiagramResponse, FileFunctions } from '../types';
+import type { AnnotationApi } from '../annotations';
+import type { ComponentDetail, DGroup, DNode, DiagramResponse, FileFunctions, Target } from '../types';
+import AnnotationBlock from './AnnotationBlock';
+import CommentsPanel from './CommentsPanel';
 
 type Props = {
   owner: string; repo: string; data: DiagramResponse; selectedId: string | null; expanded: Set<string>;
   onDive: (diagramId: string) => void; onSource: (path: string, start?: number, end?: number) => void;
   onToggleGroup: (id: string) => void; onSelect: (id: string | null) => void;
+  annotations: AnnotationApi;
+  openTab: { tab: 'details' | 'comments'; nonce: number } | null;   // lets a badge click jump to the Comments tab
 };
 
-export default function Inspector({ owner, repo, data, selectedId, expanded, onDive, onSource, onToggleGroup, onSelect }: Props) {
+export default function Inspector({ owner, repo, data, selectedId, expanded, onDive, onSource, onToggleGroup, onSelect, annotations, openTab }: Props) {
   const { diagram: d, meta } = data;
   const node = d.nodes.find((n) => n.id === selectedId) ?? null;
   const group = d.groups.find((g) => g.id === selectedId) ?? null;
-  return (
-    <aside className="inspector">
+  const [tab, setTab] = useState<'details' | 'comments'>('details');
+  useEffect(() => { if (openTab) setTab(openTab.tab); }, [openTab?.nonce]);
+
+  // Comments attach to the selected node, or to the whole diagram when nothing is selected. Groups are layout, not elements.
+  const target: Target | null = group ? null : node ? { type: 'node', id: node.id } : { type: 'diagram', id: d.id };
+  const openCount = target ? (annotations.data?.threads ?? []).filter((t) => t.status === 'open' && t.target.type === target.type && t.target.id === target.id).length : 0;
+  const links = node ? [
+    ...d.edges.filter((e) => e.source === node.id).map((e) => ({ edge: e, other: d.nodes.find((n) => n.id === e.target)?.label ?? e.target, outgoing: true })),
+    ...d.edges.filter((e) => e.target === node.id).map((e) => ({ edge: e, other: d.nodes.find((n) => n.id === e.source)?.label ?? e.source, outgoing: false })),
+  ] : [];
+
+  const details = (
+    <>
       {group ? <GroupPanel d={d} group={group} open={expanded.has(group.id)} onToggle={() => onToggleGroup(group.id)} onSelect={onSelect} />
         : node?.type === 'component' ? <ComponentPanel owner={owner} repo={repo} node={node} onDive={onDive} onSource={onSource} />
         : node?.type === 'file' ? <FilePanel owner={owner} repo={repo} d={d} node={node} onSource={onSource} onSelect={onSelect} onDive={onDive} />
@@ -21,6 +37,20 @@ export default function Inspector({ owner, repo, data, selectedId, expanded, onD
         : node?.type === 'step' ? <StepPanel node={node} onDive={onDive} onSource={onSource} />
         : node?.type === 'function' ? <FunctionPanel node={node} onDive={onDive} onSource={onSource} />
         : <DiagramPanel data={data} meta={meta} onDive={onDive} onSource={onSource} />}
+      {node && <AnnotationBlock key={node.id} api={annotations} elementId={node.id} />}
+    </>
+  );
+
+  return (
+    <aside className="inspector">
+      <div className="tabs">
+        <button className={tab === 'details' ? 'tab on' : 'tab'} onClick={() => setTab('details')}>Details</button>
+        <button className={tab === 'comments' ? 'tab on' : 'tab'} onClick={() => setTab('comments')}>Comments{openCount ? ` (${openCount})` : ''}</button>
+      </div>
+      {tab === 'details' ? details
+        : target ? <CommentsPanel api={annotations} target={target} links={links}
+                                  heading={node ? node.label : d.title} />
+        : <p className="muted small">Groups only organise the layout. Select one of its members to comment on it.</p>}
     </aside>
   );
 }

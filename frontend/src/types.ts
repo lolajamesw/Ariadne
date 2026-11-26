@@ -37,6 +37,7 @@ export type ComponentDetail = Component & {
 export type SearchItem = {
   id: string; type: 'component' | 'file' | 'class' | 'function'; name: string; path: string; tags: string[];
   diagramId: string; target: string; route: string[]; where: string;
+  annot?: string; userTags?: string[]; openComments?: number;     // comments, notes and user tags (spec section 9)
 };
 export type Job = {
   id: string; owner: string; repo: string; status: 'running' | 'done' | 'cancelled' | 'error';
@@ -45,3 +46,19 @@ export type Job = {
 export type SourceResponse = { path: string; text: string; commit: string; githubUrl: string | null };
 
 export type FileFunctions = { functions: { id: string; qualname: string; line: number; endLine: number; hasFlow: boolean }[] };
+
+// ---- comments, notes, tags (spec section 8) ----
+export type Target = { type: 'node' | 'link' | 'diagram'; id: string };
+export type Comment = { id: string; text: string; createdAt: string };
+export type Thread = {
+  id: string; target: Target; plan: string | null; status: 'open' | 'resolved';
+  createdAt: string; resolvedAt?: string; comments: Comment[];
+};
+export type Counts = { ownOpen: number; ownResolved: number; subOpen: number; subResolved: number };
+export type Annotations = {
+  threads: Thread[]; notes: Record<string, { text: string; updatedAt: string }>; tags: Record<string, string[]>;
+  counts: Record<string, Counts>; presets: string[];
+};
+/** Overlay data for the canvas. `own` = open discussion on the element itself, otherwise it only rolls up from below. */
+export type Badge = { open: number; resolved: number; own: boolean };
+export type Mark = { tags: string[]; note: boolean };

@@ -8,7 +8,7 @@ Proof-of-concept code diagram generator (see `Ariadne_Demo_Specification.md`).
 | 1 Backend: ingestion, raw model, Level 0/1 diagrams, Mermaid, API | 1-3 (+ source endpoint) | **done** |
 | 2 Frontend viewer: home, canvas (pan/zoom/minimap), breadcrumbs, inspector, source panel, search, preferences, dark theme | 4-5 | **done (not yet run, see below)** |
 | 3 Level 2: per-function flowcharts, call resolution, call-graph fallback | 6 | **done (extractor untested on real tree-sitter output, see below)** |
-| 4 Comments, notes, tags, roll-up badges | 7 | |
+| 4 Comments, notes, tags, roll-up badges | 7 (+ annotation search from 9) | **done (backend tested; frontend type-checked for syntax only, not run in a browser)** |
 | 5 Edit mode: amendments, plans, diff, undo/redo | 8 | |
 | 6 Export/import, deep links, SVG/PNG | 9 | |
 | 7 Update via diffs, orphans | 10 | |
@@ -52,3 +52,14 @@ Production-style: `cd frontend && npm run build`; the backend then serves `front
 * Edge-case styling (except blocks, raises, guard-clause early exits) is a heuristic overlay on the SVG, not part of exported Mermaid.
 * Tests never get flowcharts (spec 5.5).
 * Debugging: `python -m app.cli flow <owner> <repo> <text>` prints the extracted step tree and each call's resolution for functions whose id contains `<text>`. Flowcharts are built per request, so a ceiling change takes effect immediately.
+
+## Comments, notes, tags (Part 4)
+* **Targets.** A comment thread attaches to a *node* (any element id, including flowchart steps), a *link* (edge id) or a *diagram* (diagram id). Replies and resolve/reopen are supported; there is no author, only timestamps (demo users share one computer).
+* **Where to use it.** Select a node and open the **Comments** tab in the inspector (or click its badge). With nothing selected the tab comments on the whole diagram. Links: open a node's Comments tab, pick a connection under *Connections*. A diagram with comments shows a small dashed node above the graph; click it to open them. Tags (free text plus presets) and the note live on the **Details** tab.
+* **Roll-up badges.** `annotations.compute_counts` counts open/resolved threads per element: *own* (on the element) and *sub* (on anything below it, on its links, or on its diagrams). Step -> function -> class -> file -> component -> parent, so the overview shows where unresolved discussion is. Filled badge = open thread on the element itself, outlined = open thread somewhere below, green check = only resolved threads. A group badge is the sum of its members.
+* **Storage.** `comments.json` (`{threads: {id: {target, plan, status, comments[]}}}`) and `notes.json` (`{notes: {elementId: {text}}, tags: {elementId: [..]}}`) per repo, under the repo folder next to `model.json`. Both are keyed by stable element ids, so they survive re-analysis (orphan handling is Part 7).
+* **Plan scoping is already in the data model.** Threads have `plan` (null = global). `GET /annotations?plan=<id>` returns global threads plus that plan's; Part 5 only has to pass the id. Notes and tags are not plan-scoped.
+* **Search.** Comment text, notes and user tags are indexed; the "open comments" filter and the tag filter (role tags + your tags) are live. Link comments are filed under the link's source element; diagram comments are not search results.
+* **API.** `GET /api/repos/{o}/{r}/annotations`, `POST .../comments`, `POST .../comments/{id}/reply`, `POST .../comments/{id}/status`, `PUT .../notes/{element}`, `PUT .../tags/{element}`. Every mutation returns the fresh annotation set.
+* Tests: `python tests/test_annotations.py`.
+* Not in this part, by design: editing/deleting a posted comment, tags and notes on links or diagrams, anchoring comments on a node when it is renamed or removed (Part 7), comments inside edit mode (Part 5).

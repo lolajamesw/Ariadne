@@ -1,3 +1,4 @@
+import type { Badge, Mark } from '../types';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 
 type T = { x: number; y: number; k: number };
@@ -15,13 +16,26 @@ type Props = {
   onSelect: (id: string | null) => void;
   onOpen: (id: string) => void;           // double-click
   actionsFor: (id: string) => NodeAction[];
+  badges: Record<string, Badge>;          // comment badges (own + rolled up from lower levels), by stable id
+  marks: Record<string, Mark>;            // user tags and note markers, by stable id
+  diagramComment: Badge | null;           // the small detached node for diagram-level comments (null = no thread yet)
+  onBadge: (id: string) => void;          // click a badge: open that node's comments
+  onDiagramComment: () => void;
 };
 
 const MIN_K = 0.1, MAX_K = 4;
 const NODE_SEL = 'g.node, g.cluster';
+const STRIP = 64;                          // room above the graph for the diagram-comment node
+const SVGNS = 'http://www.w3.org/2000/svg';
+function mk(tag: string, attrs: Record<string, string | number>, text?: string): SVGElement {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
 
 const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
-  const { svg, idMap, selectedId, highlightId, nodeClasses, focusNonce, fitKey, onSelect, onOpen, actionsFor } = props;
+  const { svg, idMap, selectedId, highlightId, nodeClasses, focusNonce, fitKey, onSelect, onOpen, actionsFor, badges, marks, diagramComment, onBadge, onDiagramComment } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [t, setT] = useState<T>({ x: 0, y: 0, k: 1 });
@@ -31,6 +45,10 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
   const [view, setView] = useState({ w: 0, h: 0 });
   const lastFit = useRef<string | null>(null);
   const drag = useRef<{ sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
+  const [domVersion, setDomVersion] = useState(0);     // bumped after each SVG injection so overlays redraw on the new DOM
+  const [miniSvg, setMiniSvg] = useState('');
+  const strip = !!diagramComment;
+  const prevInj = useRef<{ svg: string; strip: boolean } | null>(null);
   const [hover, setHover] = useState<{ id: string; left: number; top: number } | null>(null);
   const hideTimer = useRef<number | undefined>(undefined);
 
@@ -53,13 +71,24 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
     const el = host.querySelector('svg');
     if (!el) { setSize(null); return; }
     const vb = el.viewBox?.baseVal;
-    const w = vb && vb.width ? vb.width : el.getBoundingClientRect().width;
-    const h = vb && vb.height ? vb.height : el.getBoundingClientRect().height;
+    let w = vb && vb.width ? vb.width : el.getBoundingClientRect().width;
+    let h = vb && vb.height ? vb.height : el.getBoundingClientRect().height;
+    if (strip && vb && vb.width) {   // grow the canvas upwards to make room for the diagram-comment node
+      el.setAttribute('viewBox', `${vb.x} ${vb.y - STRIP} ${vb.width} ${vb.height + STRIP}`);
+      h += STRIP;
+    }
     el.setAttribute('width', String(w));
     el.setAttribute('height', String(h));
     el.style.maxWidth = 'none';
     setSize({ w, h });
-  }, [svg]);
+    setMiniSvg(host.innerHTML.replace(/ id="/g, ' data-mid="'));   // avoid duplicate DOM ids (arrowheads are lost in the thumbnail)
+    const prev = prevInj.current;
+    if (prev && prev.svg === svg && prev.strip !== strip) {         // same diagram, strip appeared/vanished: keep the graph still
+      setT((p) => ({ ...p, y: p.y + (strip ? -STRIP : STRIP) * p.k }));
+    }
+    prevInj.current = { svg, strip };
+    setDomVersion((n) => n + 1);
+  }, [svg, strip]);
 
   const measure = () => {
     const r = wrapRef.current?.getBoundingClientRect();
@@ -127,6 +156,56 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
     });
   }, [svg, selectedId, highlightId, nodeClasses, stableIdOf]);
 
+  // ---- comment badges, tag pills, note markers, diagram-comment node (drawn over the SVG, never part of the Mermaid text) ----
+  useEffect(() => {
+    const host = contentRef.current;
+    const root = host?.querySelector('svg');
+    if (!host || !root) return;
+    host.querySelectorAll('.ar-overlay').forEach((e) => e.remove());
+    const label = (b: Badge) => (b.open ? String(b.open) : '✓');
+    host.querySelectorAll(NODE_SEL).forEach((n) => {
+      const sid = stableIdOf(n);
+      const b = sid ? badges[sid] : undefined, m = sid ? marks[sid] : undefined;
+      if (!sid || (!b && !m)) return;
+      let bb: DOMRect;
+      try { bb = (n as unknown as SVGGraphicsElement).getBBox(); } catch { return; }
+      const g = mk('g', { class: 'ar-overlay' });
+      n.appendChild(g);   // attach first: text width can only be measured once the element is in the DOM
+      if (b && (b.open || b.resolved)) {
+        const kind = b.open ? (b.own ? 'own' : 'sub') : 'done';
+        const c = mk('g', { class: `ar-badge ar-badge-${kind}`, transform: `translate(${bb.x + bb.width},${bb.y})` });
+        c.appendChild(mk('title', {}, b.open ? `${b.open} open comment thread${b.open > 1 ? 's' : ''}${b.own ? '' : ' (in this element or below it)'}` : `${b.resolved} resolved thread${b.resolved > 1 ? 's' : ''}`));
+        c.appendChild(mk('circle', { r: 10 }));
+        c.appendChild(mk('text', { y: 0.5 }, label(b)));
+        g.appendChild(c);
+      }
+      if (m?.tags.length) {
+        const first = m.tags[0].length > 14 ? m.tags[0].slice(0, 13) + '…' : m.tags[0];
+        const pill = mk('g', { class: 'ar-pill', transform: `translate(${bb.x + 4},${bb.y + bb.height - 2})` });
+        const r = mk('rect', { height: 16, rx: 8, y: -8 });
+        const t = mk('text', { x: 7, y: 0.5 }, first + (m.tags.length > 1 ? ` +${m.tags.length - 1}` : ''));
+        pill.appendChild(r); pill.appendChild(t); pill.appendChild(mk('title', {}, m.tags.join(', ')));
+        g.appendChild(pill);
+        r.setAttribute('width', String(Math.max(20, (t as unknown as SVGTextElement).getComputedTextLength?.() ?? first.length * 6) + 14));
+      }
+      if (m?.note) {
+        const nm = mk('g', { class: 'ar-note', transform: `translate(${bb.x + bb.width - 4},${bb.y + bb.height - 2})` });
+        nm.appendChild(mk('circle', { r: 8 })); nm.appendChild(mk('text', { y: 0.5 }, '✎'));
+        nm.appendChild(mk('title', {}, 'Has a note'));
+        g.appendChild(nm);
+      }
+    });
+    if (diagramComment && (diagramComment.open || diagramComment.resolved)) {
+      const vb = root.viewBox.baseVal;
+      const g = mk('g', { class: `ar-overlay ar-dc${diagramComment.open ? '' : ' done'}`, transform: `translate(${vb.x + 16},${vb.y + 14})` });
+      g.appendChild(mk('rect', { width: 230, height: 34, rx: 8 }));
+      g.appendChild(mk('text', { x: 115, y: 17.5 }, diagramComment.open
+        ? `💬 ${diagramComment.open} open diagram comment${diagramComment.open > 1 ? 's' : ''}` : `💬 ${diagramComment.resolved} resolved diagram comment${diagramComment.resolved > 1 ? 's' : ''}`));
+      g.appendChild(mk('title', {}, 'Comments on this whole diagram'));
+      root.appendChild(g);
+    }
+  }, [svg, domVersion, badges, marks, diagramComment, stableIdOf]);
+
   // ---- center on highlighted node ----
   useEffect(() => {
     if (!highlightId || !focusNonce) return;
@@ -156,9 +235,14 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
 
   const onClick = (e: React.MouseEvent) => {
     if (drag.current?.moved) return;
-    onSelect(stableIdOf(e.target as Element));
+    const el = e.target as Element;
+    if (el.closest('.ar-dc')) { onDiagramComment(); return; }
+    const sid = stableIdOf(el);
+    onSelect(sid);
+    if (sid && el.closest('.ar-badge')) onBadge(sid);
   };
   const onDoubleClick = (e: React.MouseEvent) => {
+    if ((e.target as Element).closest('.ar-overlay')) return;
     const id = stableIdOf(e.target as Element);
     if (id) onOpen(id);
   };
@@ -187,7 +271,7 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
     const u = (e.clientX - r.left) / mmScale, v = (e.clientY - r.top) / mmScale;
     setT((p) => ({ ...p, x: view.w / 2 - u * p.k, y: view.h / 2 - v * p.k }));
   };
-  const mmSvg = svg.replace(/ id="/g, ' data-mid="');   // avoid duplicate DOM ids (arrowheads are lost in the thumbnail)
+  const mmSvg = miniSvg;
 
   return (
     <div className="canvas" ref={wrapRef} onPointerDown={onPointerDown} onPointerMove={onPointerMove}

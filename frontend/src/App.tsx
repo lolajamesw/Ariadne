@@ -20,6 +20,7 @@ export default function App() {
   const [settings, setSettings] = useState<Settings>({ nodeCeiling: 20, leaveDiagram: 'ask', theme: 'light' });
   const [focus, setFocus] = useState<{ id: string; nonce: number } | null>(null);
   const [ceilingVersion, setCeilingVersion] = useState(0);
+  const [annotVersion, setAnnotVersion] = useState(0);   // bumped when comments/notes/tags change so search refetches
   const [currentDiagram, setCurrentDiagram] = useState<string | null>(null);
   const [modal, setModal] = useState<'help' | 'prefs' | null>(null);
 
@@ -53,12 +54,13 @@ export default function App() {
     <div className="app">
       <Sidebar repos={repos} current={current} onHome={home} onOpen={(r) => go(r.owner, r.repo)}
                onHelp={() => setModal('help')} onPrefs={() => setModal('prefs')}
-               search={<Search repo={route} currentDiagramId={route ? currentDiagram : null} onPick={pick} />} />
+               search={<Search repo={route} currentDiagramId={route ? currentDiagram : null} onPick={pick} annotVersion={annotVersion} />} />
       <main className="main">
         {route ? (
           <RepoView key={`${route.owner}/${route.repo}/${route.diagramId}`} owner={route.owner} repo={route.repo}
                     diagramId={route.diagramId} dark={dark} ceilingVersion={ceilingVersion} focus={focus}
-                    onNavigate={(id) => { setFocus(null); go(route.owner, route.repo, id); }} onHome={home} onDiagram={setCurrentDiagram} />
+                    onNavigate={(id) => { setFocus(null); go(route.owner, route.repo, id); }} onHome={home} onDiagram={setCurrentDiagram}
+                    onAnnotationsChanged={() => setAnnotVersion((n) => n + 1)} />
         ) : (
           <Home repos={repos} dark={dark} onChanged={loadRepos} onOpen={(r) => go(r.owner, r.repo)} />
         )}

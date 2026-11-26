@@ -7,7 +7,7 @@ KIND_LABEL = {"uml": "UML", "filemap": "file map", "subcomponents": "sub-compone
               "overview": "overview", "filelist": "file list", "flowchart": "flowchart", "callgraph": "call graph"}
 
 
-def build_index(model: dict, v, breadcrumb) -> list[dict]:
+def build_index(model: dict, v, breadcrumb, annotations: dict | None = None) -> list[dict]:
     items: list[dict] = []
 
     def route(did: str) -> list[str]:
@@ -42,4 +42,10 @@ def build_index(model: dict, v, breadcrumb) -> list[dict]:
             items.append({"id": fid, "type": "function", "name": fn["qualname"], "path": model["files"][fn["file"]]["path"],
                           "tags": [], "diagramId": did, "target": target,
                           "route": route(did), "where": KIND_LABEL[v.diagrams[did]["kind"]]})
+    # Annotations (comments, notes, user tags) make an element findable by what people wrote about it (spec section 9).
+    for it in items:
+        a = (annotations or {}).get(it["id"], {})
+        it["annot"] = a.get("text", "")
+        it["userTags"] = a.get("userTags", [])
+        it["openComments"] = a.get("open", 0)
     return items
