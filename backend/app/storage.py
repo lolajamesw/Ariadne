@@ -59,6 +59,43 @@ def save_notes(owner: str, repo: str, data: dict) -> None:
     write_json(repo_dir(owner, repo) / "notes.json", data)
 
 
+def load_amendments(owner: str, repo: str) -> list[dict]:
+    """amendments.json: {"amendments": [...]} in creation order; each applies to the shared base diagram."""
+    return (read_json(repo_dir(owner, repo) / "amendments.json") or {}).get("amendments", [])
+
+
+def save_amendments(owner: str, repo: str, items: list[dict]) -> None:
+    write_json(repo_dir(owner, repo) / "amendments.json", {"amendments": items})
+
+
+def _plan_path(owner: str, repo: str, plan_id: str) -> Path:
+    if not plan_id.replace("_", "").isalnum():   # ids are used as file names
+        raise ValueError("Bad plan id")
+    return repo_dir(owner, repo) / "plans" / f"{plan_id}.json"
+
+
+def load_plan(owner: str, repo: str, plan_id: str) -> dict | None:
+    return read_json(_plan_path(owner, repo, plan_id))
+
+
+def save_plan(owner: str, repo: str, plan: dict) -> None:
+    write_json(_plan_path(owner, repo, plan["id"]), plan)
+
+
+def delete_plan(owner: str, repo: str, plan_id: str) -> bool:
+    p = _plan_path(owner, repo, plan_id)
+    if not p.exists():
+        return False
+    p.unlink()
+    return True
+
+
+def list_plans(owner: str, repo: str) -> list[dict]:
+    d = repo_dir(owner, repo) / "plans"
+    plans = [read_json(f) for f in sorted(d.glob("*.json"))] if d.exists() else []
+    return sorted((p for p in plans if p), key=lambda p: (p["createdAt"], p["id"]))
+
+
 def list_repos() -> list[dict]:
     out = []
     if not config.DATA_DIR.exists():

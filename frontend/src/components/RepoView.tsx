@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError, enc } from '../api';
+import { api, ApiError, enc, post } from '../api';
 import { renderMermaid } from '../mermaidRender';
 import { useAnnotations } from '../annotations';
-import type { Badge, DiagramResponse, Mark } from '../types';
+import type { EditApi } from '../edit';
+import type { Badge, DiagramResponse, Mark, Op, PlanSummary } from '../types';
+import ChangesModal from './ChangesModal';
 import Canvas, { CanvasHandle, NodeAction } from './Canvas';
+import EditToolbar from './EditToolbar';
 import Inspector from './Inspector';
 import SourceModal from './SourceModal';
 
@@ -12,10 +15,12 @@ type Props = {
   focus: { id: string; nonce: number } | null;
   onNavigate: (diagramId: string) => void; onHome: () => void; onDiagram: (id: string) => void;
   onAnnotationsChanged: () => void;   // tells the search box to refetch its index (annotations are searchable)
+  view: string; setView: (v: string) => void;   // 'current' | 'plan:<id>' | 'diff:<id>', kept across diagrams
+  edit: EditApi;                                  // the unsaved edit session lives in App (this component remounts per diagram)
 };
 type Src = { path: string; start?: number; end?: number } | null;
 
-export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion, focus, onNavigate, onHome, onDiagram, onAnnotationsChanged }: Props) {
+export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion, focus, onNavigate, onHome, onDiagram, onAnnotationsChanged, view, setView, edit }: Props) {
   const [data, setData] = useState<DiagramResponse | null>(null);
   const [svg, setSvg] = useState('');
   const [error, setError] = useState('');
@@ -27,9 +32,45 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
   const [resetCount, setResetCount] = useState(0);
   const [source, setSource] = useState<Src>(null);
   const canvas = useRef<CanvasHandle>(null);
-  // Comments, notes and tags. `plan` stays null until edit mode (Part 5) can scope new comments to a plan.
-  const annotations = useAnnotations(owner, repo, null, onAnnotationsChanged);
-  const [tabReq, setTabReq] = useState<{ tab: 'details' | 'comments'; nonce: number } | null>(null);
+  // Comments, notes and tags. Comments written while a plan is selected belong to that plan (spec section 13, assumption 3).
+  const planForComments = view.startsWith('plan:') || view.startsWith('diff:') ? view.split(':')[1] : null;
+  const annotations = useAnnotations(owner, repo, planForComments, onAnnotationsChanged);
+  const [tabReq, setTabReq] = useState<{ tab: 'details' | 'comments' | 'edit'; nonce: number } | null>(null);
+  const [manage, setManage] = useState(false);
+  const [amendName, setAmendName] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [editErr, setEditErr] = useState('');
+  const sess = edit.session;
+  // amendments edit the shared base (view Current); a plan is edited while that plan is the selected view
+  const editable = !!sess && ((sess.mode === 'amendment' && view === 'current') || (sess.mode === 'plan' && view === `plan:${sess.planId}`));
+  const editor = sess ? {
+    editable, push: edit.push, owner, repo,
+    reason: sess.mode === 'amendment' ? 'Switch the view to Current to edit: amendments change the shared base diagram.' : 'Switch the view to the plan you are editing.',
+  } : null;
+  const planBase = `/repos/${enc(owner)}/${enc(repo)}`;
+
+  const startEdit = async (mode: 'amendment' | 'plan', plan?: PlanSummary | 'new', name?: string) => {
+    setEditErr('');
+    try {
+      if (mode === 'amendment') { edit.start('amendment', diagramId); setView('current'); }
+      else if (plan === 'new') {
+        const p = await edit.createPlan(name ?? '');
+        await edit.reload();
+        edit.start('plan', diagramId, { id: p.id, name: p.name, ops: [] }); setView(`plan:${p.id}`);
+      } else if (plan) {
+        const full = await api<PlanSummary & { detail: Op[] }>(`${planBase}/plans/${plan.id}`);
+        edit.start('plan', diagramId, { id: plan.id, name: plan.name, ops: full.detail }); setView(`plan:${plan.id}`);
+      }
+      setTabReq({ tab: 'edit', nonce: Date.now() });
+    } catch (e) { setEditErr((e as Error).message); }
+  };
+  const saveDraft = async () => {
+    setSaving(true); setEditErr('');
+    try { const wasAmend = sess?.mode === 'amendment'; await edit.save(amendName); setAmendName(''); if (wasAmend) setView('current'); }
+    catch (e) { setEditErr((e as Error).message); }
+    setSaving(false);
+  };
+  const discardDraft = () => { if (!edit.dirty || confirm('Discard your unsaved changes?')) edit.discard(); };
   const openComments = (id: string | null) => { setSelected(id); setTabReq({ tab: 'comments', nonce: Date.now() }); };
 
   const { badges, marks, diagramComment } = useMemo(() => {
@@ -66,18 +107,22 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
     setLoading(true); setError('');
     (async () => {
       try {
-        const qs = expandedKey ? `?expanded=${enc(expandedKey)}` : '';
-        const r = await api<DiagramResponse>(`/repos/${enc(owner)}/${enc(repo)}/diagram/${enc(diagramId)}${qs}`);
+        // while editing, the unsaved operations are applied server-side so the preview uses the one real implementation
+        const url = `${planBase}/diagram/${enc(diagramId)}`;
+        const r = edit.draft
+          ? await post<DiagramResponse>(url, { expanded: [...expanded], view, draft: edit.draft })
+          : await api<DiagramResponse>(`${url}?view=${enc(view)}${expandedKey ? `&expanded=${enc(expandedKey)}` : ''}`);
         const out = await renderMermaid(r.mermaid, dark ? 'dark' : 'light');
         if (my !== req.current) return;
         setData(r); setSvg(out); setLoading(false);
       } catch (e) {
         if (my !== req.current) return;
+        if (e instanceof ApiError && e.status === 404 && view !== 'current') { setView('current'); return; }   // the plan was deleted
         if (e instanceof ApiError && e.status === 404 && diagramId !== 'L0') { onNavigate('L0'); return; }
         setError((e as Error).message); setLoading(false);
       }
     })();
-  }, [owner, repo, diagramId, expandedKey, dark, ceilingVersion]);
+  }, [owner, repo, diagramId, expandedKey, dark, ceilingVersion, view, edit.version]);
 
   // Search / deep-link focus: expand a collapsed group that contains the target, then center + highlight it.
   useEffect(() => {
@@ -132,6 +177,11 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
           </span>
         ))}
       </div>
+      <EditToolbar edit={edit} view={view} setView={setView} editable={editable} amendName={amendName} setAmendName={setAmendName}
+                   onStart={startEdit} onSave={saveDraft} onDiscard={discardDraft} onManage={() => setManage(true)} saving={saving} error={editErr}
+                   onAddNode={() => { setSelected(null); setTabReq({ tab: 'edit', nonce: Date.now() }); }} />
+      {data?.overlay?.skipped?.length ? <div className="warn-banner small">{data.overlay.skipped.length} saved edit{data.overlay.skipped.length > 1 ? 's' : ''} no longer apply to this diagram (their target changed or is gone).</div> : null}
+      {view !== 'current' && <div className="view-banner small">{view.startsWith('diff:') ? 'Diff view: green = added by the plan, amber = changed, red = removed.' : 'Showing a plan. Dashed or coloured elements are planned changes.'}</div>}
       <div className="workspace">
         <div className="canvas-wrap">
           {error && <div className="error banner">{error}</div>}
@@ -152,8 +202,9 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
         {data && <Inspector owner={owner} repo={repo} data={data} selectedId={selected} expanded={expanded}
                             onDive={onNavigate} onSource={(path, start, end) => setSource({ path, start, end })}
                             onToggleGroup={toggleGroup} onSelect={setSelected}
-                            annotations={annotations} openTab={tabReq} />}
+                            annotations={annotations} openTab={tabReq} editor={editor} />}
       </div>
+      {manage && <ChangesModal owner={owner} repo={repo} edit={edit} onClose={() => setManage(false)} onChanged={() => { /* the diagram re-renders through edit.version */ }} />}
       {source && <SourceModal owner={owner} repo={repo} dark={dark} {...source} onClose={() => setSource(null)} />}
     </div>
   );

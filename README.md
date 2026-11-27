@@ -9,7 +9,7 @@ Proof-of-concept code diagram generator (see `Ariadne_Demo_Specification.md`).
 | 2 Frontend viewer: home, canvas (pan/zoom/minimap), breadcrumbs, inspector, source panel, search, preferences, dark theme | 4-5 | **done (not yet run, see below)** |
 | 3 Level 2: per-function flowcharts, call resolution, call-graph fallback | 6 | **done (extractor untested on real tree-sitter output, see below)** |
 | 4 Comments, notes, tags, roll-up badges | 7 (+ annotation search from 9) | **done (backend tested; frontend type-checked for syntax only, not run in a browser)** |
-| 5 Edit mode: amendments, plans, diff, undo/redo | 8 | |
+| 5 Edit mode: amendments, plans, diff, undo/redo | 8 | **done (backend tested; frontend syntax-checked only, not run in a browser)** |
 | 6 Export/import, deep links, SVG/PNG | 9 | |
 | 7 Update via diffs, orphans | 10 | |
 | 8 Polish against the references | 11 | |
@@ -63,3 +63,13 @@ Production-style: `cd frontend && npm run build`; the backend then serves `front
 * **API.** `GET /api/repos/{o}/{r}/annotations`, `POST .../comments`, `POST .../comments/{id}/reply`, `POST .../comments/{id}/status`, `PUT .../notes/{element}`, `PUT .../tags/{element}`. Every mutation returns the fresh annotation set.
 * Tests: `python tests/test_annotations.py`.
 * Not in this part, by design: editing/deleting a posted comment, tags and notes on links or diagrams, anchoring comments on a node when it is renamed or removed (Part 7), comments inside edit mode (Part 5).
+
+## Edit mode: amendments, plans, diff (Part 5)
+* **Overlays, not edits.** The generated diagram is never modified. Edits are an ordered list of *operations on stable ids* (`add_node`, `remove_node`, `edit_node` (text, description, component role tags), `add_link`, `remove_link`, `edit_link`, `merge_nodes`, `split_node`, `resolve_call`, `mark_path`), each tagged with the diagram it applies to. `app/overlays.py` applies them and returns a diagram in the same IR, so `mermaid.py` exports the effective diagram with the same deterministic emitter. Operations whose target no longer exists are skipped and reported (`overlay.skipped`, shown as a banner); Part 7 turns that into orphan flagging.
+* **Amendment vs plan.** *Amendments* (`amendments.json`, creation order) always apply, with no styling; each can be reverted individually (Amendments & plans). *Plans* (`plans/<id>.json`) apply on top of the current diagram only when selected in the **View** switch; planned additions are dashed green, changes amber. **Diff** view shows Current → plan with removed elements kept in red. Plan styling and diff colours are render-only (`linkStyle`, CSS classes); `exportMermaid` in the diagram response is the clean text.
+* **Drafts.** Edit diagram -> Amendment / Edit plan / New plan starts a session. Operations pile up in an undo/redo stack (Ctrl/⌘ Z, Ctrl/⌘ Y; undo stops at what a plan already had saved), and the preview is rendered by the backend: `POST /diagram/{id}` with the draft. Save writes an amendment or the plan's operations. The session lives in `App` (RepoView remounts per diagram), is scoped to the diagrams you edited, and leaving that scope with unsaved edits asks: save, keep editing in the other diagram (extends the scope), or discard, with a remember-my-choice that is changeable in Preferences. Closing the tab with unsaved edits warns.
+* **Where to click.** Select a node, open the **Edit** tab: rename/describe/re-tag, links (label, remove, add, confirm an unresolved call), merge with other nodes (the merged node lists its members), split in two (assign edges and members; both parts link back to the source), resolve a dynamic call by choosing the real function, mark a path as edge case / main path, remove. With nothing selected the tab adds a node.
+* **Comments in plans.** Comments written while a plan (or its diff) is the selected view carry that plan's id and stay inside it; deleting a plan deletes them. Notes and tags are not plan-scoped.
+* **API.** `GET /diagram/{id}?view=current|plan:<id>|diff:<id>`, `POST /diagram/{id}` (draft preview), `GET/POST /amendments`, `DELETE /amendments/{id}`, `GET/POST /plans`, `GET/PUT/DELETE /plans/{id}`.
+* Tests: `python tests/test_overlays.py`.
+* Known limits: other views (search index, annotations roll-up, source links) still use the generated model, so a node added by an overlay is not searchable and cannot be dived into; a plan abandoned right after "New plan" stays as an empty plan (delete it in Amendments & plans); promotion of amendments/plans is later by decision.

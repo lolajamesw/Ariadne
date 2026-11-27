@@ -1,4 +1,4 @@
-export type Settings = { nodeCeiling: number; leaveDiagram: string; theme: 'light' | 'dark' };
+export type Settings = { nodeCeiling: number; leaveDiagram: 'ask' | 'save' | 'expand' | 'discard'; theme: 'light' | 'dark' };
 
 export type RepoMeta = {
   owner: string; repo: string; branch: string; commit: string; language?: string; fileCount?: number;
@@ -7,16 +7,19 @@ export type RepoMeta = {
 };
 
 export type DNode = {
-  id: string; type: 'component' | 'file' | 'class' | 'step' | 'function'; label: string; path?: string; tags?: string[];
+  id: string; type: 'component' | 'file' | 'class' | 'step' | 'function' | 'custom'; label: string; path?: string; tags?: string[];
   drill?: string | null; diagrams?: Record<string, string>; analyzed?: boolean;
   meta?: Record<string, number>;
   attrs?: { name: string; type: string }[]; methods?: { id: string; name: string; signature: string }[];
   file?: string;
   shape?: string; edgeCase?: boolean; edgeReason?: string; unresolved?: boolean; status?: string;
   focus?: boolean; candidates?: string[];
+  // edit-mode overlays (amendments / plans)
+  custom?: boolean; description?: string; edited?: boolean; merged?: boolean; members?: { id: string; label: string }[];
+  splitFrom?: string; splitFromLabel?: string; resolvedTo?: string; planStatus?: 'added' | 'changed'; diff?: 'added' | 'removed' | 'changed';
 };
 export type DGroup = { id: string; label: string; members: string[]; collapsed: boolean };
-export type DEdge = { id: string; source: string; target: string; kind: string; label: string };
+export type DEdge = { id: string; source: string; target: string; kind: string; label: string; planStatus?: 'added' | 'changed'; diff?: 'added' | 'removed' | 'changed' };
 export type Diagram = {
   id: string; kind: 'overview' | 'subcomponents' | 'filemap' | 'uml' | 'filelist' | 'flowchart' | 'callgraph'; title: string;
   compId: string | null; parent: string | null; crumb: string; direction: string;
@@ -30,6 +33,8 @@ export type DiagramResponse = {
   diagram: Diagram; idMap: Record<string, string>; classes: Record<string, string[]>; mermaid: string;
   breadcrumb: { id: string; label: string }[]; component: Component | null;
   siblings: Record<string, string>; meta: RepoMeta;
+  view: string; exportMermaid: string;
+  overlay: { skipped?: { op: string; id: unknown; why: string }[]; diff?: Record<string, number> };
 };
 export type ComponentDetail = Component & {
   fileDetails: { id: string; path: string; kind: string; lines: number; classes: number; functions: number }[];
@@ -62,3 +67,11 @@ export type Annotations = {
 /** Overlay data for the canvas. `own` = open discussion on the element itself, otherwise it only rolls up from below. */
 export type Badge = { open: number; resolved: number; own: boolean };
 export type Mark = { tags: string[]; note: boolean };
+
+// ---- edit mode (spec section 7) ----
+/** One overlay operation on stable ids; the backend validates and applies it (app/overlays.py). */
+export type Op = { op: string; diagram: string } & Record<string, unknown>;
+export type EditMode = 'amendment' | 'plan';
+export type Draft = { mode: EditMode; planId: string | null; ops: Op[] };
+export type PlanSummary = { id: string; name: string; description: string; createdAt: string; updatedAt: string; diagrams: string[]; ops: number };
+export type AmendmentSummary = { id: string; name: string; createdAt: string; diagrams: string[]; ops: number };

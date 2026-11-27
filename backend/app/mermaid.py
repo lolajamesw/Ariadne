@@ -6,7 +6,11 @@ from .ids import mermaid_id
 MAX_UML_ATTRS = 10
 MAX_UML_METHODS = 12
 SHAPES = {"rect": ("[", "]"), "stadium": ("([", "])"), "diamond": ("{", "}"), "hexagon": ("{{", "}}"), "round": ("(", ")")}
-DASHED_KINDS = {"flow_dashed", "call_unresolved"}
+DASHED_KINDS = {"flow_dashed", "call_unresolved", "manual_dashed"}
+STATUS_STYLE = {   # render-only link styling for plan / diff views (never part of an export)
+    "added": "stroke:#16a34a,stroke-width:2.5px,stroke-dasharray:6 4", "changed": "stroke:#d97706,stroke-width:2.5px",
+    "removed": "stroke:#dc2626,stroke-width:2.5px,stroke-dasharray:2 4",
+}
 
 
 def _q(text: str) -> str:
@@ -38,18 +42,23 @@ def _edges(d: dict, rep: dict[str, str]):
             elif a != e["source"] or b != e["target"]:
                 m["_n"] += 1
         else:
-            merged[key] = {"source": a, "target": b, "kind": e["kind"], "label": e["label"], "_n": 1}
+            merged[key] = {"source": a, "target": b, "kind": e["kind"], "label": e["label"], "_n": 1,
+                           "status": e.get("diff") or e.get("planStatus")}
     for m in merged.values():
         if not m["label"] and m["_n"] > 1:
             m["label"] = str(m["_n"])
     return [merged[k] for k in sorted(merged)]
 
 
-def to_mermaid(d: dict, expanded: set[str] | None = None) -> str:
+def to_mermaid(d: dict, expanded: set[str] | None = None, styled: bool = False) -> str:
+    """`styled=True` appends linkStyle lines for plan/diff views (used for rendering only; exports leave it off)."""
     expanded = expanded or set()
-    if d["kind"] == "uml":
-        return _uml(d, expanded)
-    return _flowchart(d, expanded)
+    text = _uml(d, expanded) if d["kind"] == "uml" else _flowchart(d, expanded)
+    if styled:
+        rep = _visible_map(d, expanded)
+        extra = [f"  linkStyle {i} {STATUS_STYLE[e['status']]}" for i, e in enumerate(_edges(d, rep)) if e.get("status") in STATUS_STYLE]
+        text += "\n".join(extra) + ("\n" if extra else "")
+    return text
 
 
 def _node_line(n: dict) -> str:
@@ -70,6 +79,10 @@ def _node_line(n: dict) -> str:
         return f'{mermaid_id(n["id"])}["{_q(label)}<br/><small>{_q(base)}</small>"]'
     shape = n.get("shape", "rect")
     open_, close = SHAPES.get(shape, SHAPES["rect"])
+    if n.get("members"):   # a merged node lists the nodes it stands for
+        names = [m["label"] for m in n["members"]]
+        label = f'{_q(label)}<br/><small>{_q(" · ".join(names[:6]) + (" …" if len(names) > 6 else ""))}</small>'
+        return f'{mermaid_id(n["id"])}{open_}"{label}"{close}'
     return f'{mermaid_id(n["id"])}{open_}"{_q(label)}"{close}'
 
 

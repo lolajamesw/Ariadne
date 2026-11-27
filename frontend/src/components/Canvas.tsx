@@ -152,7 +152,7 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
       const sid = stableIdOf(n);
       n.classList.toggle('ar-selected', !!sid && sid === selectedId);
       n.classList.toggle('ar-highlight', !!sid && sid === highlightId);
-      for (const c of ['edge', 'unresolved', 'focus']) n.classList.toggle('ar-' + c, !!sid && !!nodeClasses[sid]?.includes(c));
+      for (const c of ['edge', 'unresolved', 'focus', 'plan-added', 'plan-changed', 'diff-added', 'diff-removed', 'diff-changed', 'custom']) n.classList.toggle('ar-' + c, !!sid && !!nodeClasses[sid]?.includes(c));
     });
   }, [svg, selectedId, highlightId, nodeClasses, stableIdOf]);
 

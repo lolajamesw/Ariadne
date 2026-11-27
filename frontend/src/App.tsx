@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, enc } from './api';
+import { useEditSession } from './edit';
 import type { RepoMeta, SearchItem, Settings } from './types';
 import Home from './components/Home';
 import RepoView from './components/RepoView';
@@ -8,10 +9,11 @@ import Sidebar from './components/Sidebar';
 
 type Route = { owner: string; repo: string; diagramId: string } | null;
 
-function parseHash(): Route {
-  const m = location.hash.match(/^#\/repo\/([^/]+)\/([^/]+)\/(.+)$/);
+function parseHashStr(h: string): Route {
+  const m = h.match(/^#\/repo\/([^/]+)\/([^/]+)\/(.+)$/);
   return m ? { owner: decodeURIComponent(m[1]), repo: decodeURIComponent(m[2]), diagramId: decodeURIComponent(m[3]) } : null;
 }
+const parseHash = () => parseHashStr(location.hash);
 const hashFor = (owner: string, repo: string, diagramId: string) => `#/repo/${enc(owner)}/${enc(repo)}/${enc(diagramId)}`;
 
 export default function App() {
@@ -23,18 +25,73 @@ export default function App() {
   const [annotVersion, setAnnotVersion] = useState(0);   // bumped when comments/notes/tags change so search refetches
   const [currentDiagram, setCurrentDiagram] = useState<string | null>(null);
   const [modal, setModal] = useState<'help' | 'prefs' | null>(null);
+  const [view, setView] = useState('current');                  // Current | plan:<id> | diff:<id>, kept while you move between diagrams
+  const edit = useEditSession(route?.owner ?? null, route?.repo ?? null);
+  const editRef = useRef(edit); editRef.current = edit;
+  const [leave, setLeave] = useState<{ hash: string; diagram: string | null } | null>(null);
+  const [remember, setRemember] = useState(false);
+  const allowed = useRef(location.hash);                       // the hash we last navigated to on purpose
 
   const loadRepos = useCallback(() => api<RepoMeta[]>('/repos').then(setRepos).catch(() => {}), []);
   useEffect(() => { loadRepos(); api<Settings>('/settings').then(setSettings).catch(() => {}); }, []);
+  // A new repo means a fresh edit context: no session, Current view, and its plans/amendments loaded.
+  useEffect(() => { editRef.current.discard(); setView('current'); editRef.current.reload().catch(() => {}); }, [route?.owner, route?.repo]);
+
+  // ---- leaving a diagram with unsaved edits (spec section 7) ----
+  const commit = (hash: string) => { allowed.current = hash; if (location.hash !== hash) location.hash = hash; else setRoute(parseHash()); };
+  const resolveLeave = async (choice: 'save' | 'expand' | 'discard', p: { hash: string; diagram: string | null }, remember = false) => {
+    if (remember) saveSettings({ leaveDiagram: choice });
+    if (choice === 'save') {
+      try { await editRef.current.save(); } catch (e) { alert(`Could not save: ${(e as Error).message}`); return; }
+    } else if (choice === 'expand' && p.diagram) editRef.current.expandScope(p.diagram);
+    else editRef.current.discard();
+    setLeave(null); commit(p.hash);
+  };
+  const request = (hash: string) => {
+    const next = parseHashStr(hash), s = edit.session;
+    const diagram = next && route && next.owner === route.owner && next.repo === route.repo ? next.diagramId : null;   // null = leaving the repo
+    if (!s || !edit.dirty) {            // nothing to lose: the draft just follows you, or ends when you leave the repo
+      if (s && diagram) edit.rescope(diagram); else if (s) edit.discard();
+      return commit(hash);
+    }
+    if (diagram && s.scope.includes(diagram)) return commit(hash);
+    const pref = settings.leaveDiagram;
+    if (pref === 'ask' || (pref === 'expand' && !diagram)) { setRemember(false); setLeave({ hash, diagram }); return; }
+    resolveLeave(pref as 'save' | 'expand' | 'discard', { hash, diagram });
+  };
+  const requestRef = useRef(request); requestRef.current = request;
   useEffect(() => {
-    const h = () => setRoute(parseHash());
+    const h = () => {
+      if (location.hash === allowed.current) { setRoute(parseHash()); return; }
+      const target = location.hash;     // back/forward or a typed URL: put the old hash back, then ask like any other navigation
+      history.replaceState(null, '', allowed.current || '#/');
+      requestRef.current(target);
+    };
     window.addEventListener('hashchange', h);
     return () => window.removeEventListener('hashchange', h);
   }, []);
+  useEffect(() => {   // Ctrl/⌘ + Z and Ctrl/⌘ + Y while editing (not while typing in a field)
+    const k = (e: KeyboardEvent) => {
+      if (!editRef.current.session || !(e.ctrlKey || e.metaKey)) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) { e.preventDefault(); editRef.current.undo(); }
+      else if (key === 'y' || (key === 'z' && e.shiftKey)) { e.preventDefault(); editRef.current.redo(); }
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
+  useEffect(() => {
+    if (!edit.dirty) return;
+    const b = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', b);
+    return () => window.removeEventListener('beforeunload', b);
+  }, [edit.dirty]);
   useEffect(() => { document.documentElement.dataset.theme = settings.theme; }, [settings.theme]);
 
-  const go = (owner: string, repo: string, diagramId = 'L0') => { location.hash = hashFor(owner, repo, diagramId); };
-  const home = () => { location.hash = '#/'; };
+  const go = (owner: string, repo: string, diagramId = 'L0') => request(hashFor(owner, repo, diagramId));
+  const home = () => request('#/');
   const saveSettings = async (patch: Partial<Settings>) => {
     const next = await api<Settings>('/settings', { method: 'PUT', body: JSON.stringify(patch) });
     setSettings(next);
@@ -60,7 +117,7 @@ export default function App() {
           <RepoView key={`${route.owner}/${route.repo}/${route.diagramId}`} owner={route.owner} repo={route.repo}
                     diagramId={route.diagramId} dark={dark} ceilingVersion={ceilingVersion} focus={focus}
                     onNavigate={(id) => { setFocus(null); go(route.owner, route.repo, id); }} onHome={home} onDiagram={setCurrentDiagram}
-                    onAnnotationsChanged={() => setAnnotVersion((n) => n + 1)} />
+                    onAnnotationsChanged={() => setAnnotVersion((n) => n + 1)} view={view} setView={setView} edit={edit} />
         ) : (
           <Home repos={repos} dark={dark} onChanged={loadRepos} onOpen={(r) => go(r.owner, r.repo)} />
         )}
@@ -83,7 +140,28 @@ export default function App() {
                 <option value="light">Light</option><option value="dark">Dark</option>
               </select>
             </label>
+            <label className="field">When I leave a diagram with unsaved edits
+              <select value={settings.leaveDiagram} onChange={(e) => saveSettings({ leaveDiagram: e.target.value as Settings['leaveDiagram'] })}>
+                <option value="ask">Ask me each time</option><option value="save">Save the draft</option>
+                <option value="expand">Keep editing in the other diagram</option><option value="discard">Discard the draft</option>
+              </select>
+            </label>
             <div className="row end"><button className="btn primary" onClick={() => setModal(null)}>Done</button></div>
+          </div>
+        </div>
+      )}
+      {leave && (
+        <div className="modal-backdrop">
+          <div className="modal small-modal">
+            <h3>You have unsaved edits</h3>
+            <p>{leave.diagram ? 'Moving to another diagram leaves the scope of this draft.' : 'Leaving this repository ends the edit session.'}</p>
+            <div className="stack">
+              <button className="btn primary" onClick={() => resolveLeave('save', leave, remember)}>Save the draft{leave.diagram ? ' and go' : ''}</button>
+              {leave.diagram && <button className="btn" onClick={() => resolveLeave('expand', leave, remember)}>Keep editing: extend the draft to that diagram</button>}
+              <button className="btn" onClick={() => resolveLeave('discard', leave, remember)}>Discard the draft</button>
+              <button className="btn" onClick={() => setLeave(null)}>Stay here</button>
+            </div>
+            <label className="check"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember my choice (change it later in Preferences)</label>
           </div>
         </div>
       )}
@@ -98,6 +176,7 @@ export default function App() {
               <li><strong>Search:</strong> Ctrl/⌘ K. Picking a result jumps to the deepest diagram showing it.</li>
               <li><strong>Source:</strong> files and classes open read-only code with an Open on GitHub link.</li>
               <li><strong>Breadcrumbs</strong> at the top are the way back up.</li>
+              <li><strong>Edit diagram:</strong> an <em>amendment</em> corrects the diagram for everyone; a <em>plan</em> describes a future state and only shows when selected in View. Ctrl/⌘ Z and Y undo and redo.</li>
             </ul>
             <div className="row end"><button className="btn primary" onClick={() => setModal(null)}>Close</button></div>
           </div>

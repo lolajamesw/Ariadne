@@ -1,5 +1,6 @@
 """FastAPI app. Run from the repo root with `python run.py` (see README)."""
 from __future__ import annotations
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
@@ -7,7 +8,7 @@ from urllib.parse import unquote
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 
-from . import annotations, config, flows, github, ingest, levels, mermaid, search, storage
+from . import annotations, config, overlays, flows, github, ingest, levels, mermaid, search, storage
 from .ids import mermaid_id
 
 app = FastAPI(title="Ariadne demo API")
@@ -44,6 +45,30 @@ class StatusBody(BaseModel):
 
 class TagsBody(BaseModel):
     tags: list[str]
+
+
+class DraftBody(BaseModel):
+    mode: str                      # 'amendment' | 'plan'
+    planId: str | None = None
+    ops: list[dict] = []
+
+
+class RenderBody(BaseModel):
+    expanded: list[str] = []
+    ceiling: int | None = None
+    view: str = "current"
+    draft: DraftBody | None = None
+
+
+class AmendmentBody(BaseModel):
+    name: str = ""
+    ops: list[dict]
+
+
+class PlanBody(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    ops: list[dict] | None = None
 
 
 class SettingsBody(BaseModel):
@@ -147,29 +172,159 @@ def _breadcrumb(v: levels.Views, diagram_id: str) -> list[dict]:
     return list(reversed(chain))
 
 
-@app.get("/api/repos/{owner}/{repo}/diagram/{diagram_id:path}")
-def diagram(owner: str, repo: str, diagram_id: str, expanded: str = "", ceiling: int | None = None):
+def _plans_map(owner: str, repo: str) -> dict:
+    return {p["id"]: p for p in storage.list_plans(owner, repo)}
+
+
+def _diagram_response(owner: str, repo: str, diagram_id: str, exp: set[str], ceiling: int | None, view: str,
+                      draft: DraftBody | None, touch: bool) -> dict:
     model, v = _views(owner, repo, ceiling)
-    diagram_id = unquote(diagram_id)
-    d = v.diagrams.get(diagram_id) or flows.build(model, v, diagram_id)   # flow:/calls: are built on demand
-    if not d:
+    base = v.diagrams.get(diagram_id) or flows.build(model, v, diagram_id)   # flow:/calls: are built on demand
+    if not base:
         raise HTTPException(404, f"No diagram {diagram_id}")
-    exp = {e for e in expanded.split(",") if e}
     meta = model["meta"]
-    meta["lastOpened"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    if diagram_id == levels.OVERVIEW_ID:  # opening the overview counts as opening the repo
-        model["meta"] = meta
-        storage.save_model(owner, repo, model)
-    comp = v.components.get(d["compId"]) if d["compId"] else None
+    if touch:
+        meta["lastOpened"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if diagram_id == levels.OVERVIEW_ID:  # opening the overview counts as opening the repo
+            model["meta"] = meta
+            storage.save_model(owner, repo, model)
+    # edit mode: amendments always apply; a plan only when it is the selected view (spec section 7)
+    dr = None
+    if draft:
+        dr = {"mode": draft.mode, "planId": draft.planId, "ops": _mutate(lambda: overlays.validate_ops(draft.ops))}
+        if dr["mode"] not in ("amendment", "plan"):
+            raise HTTPException(400, "Draft mode must be 'amendment' or 'plan'")
+    try:
+        d = overlays.effective(base, storage.load_amendments(owner, repo), view, _plans_map(owner, repo), dr)
+    except KeyError:
+        raise HTTPException(404, "No such plan")
+    comp = v.components.get(base["compId"]) if base["compId"] else None
     id_map = {mermaid_id(n["id"]): n["id"] for n in d["nodes"]}
     id_map.update({mermaid_id(g["id"]): g["id"] for g in d.get("groups", [])})
     classes = {}
     for n in d["nodes"]:
         c = [k for k, on in (("edge", n.get("edgeCase")), ("unresolved", n.get("unresolved")), ("focus", n.get("focus"))) if on]
+        c += overlays.node_classes(n)
         if c:
             classes[n["id"]] = c
-    return {"diagram": d, "idMap": id_map, "classes": classes, "mermaid": mermaid.to_mermaid(d, exp), "breadcrumb": _breadcrumb(v, diagram_id),
-            "component": comp, "siblings": comp["diagrams"] if comp else {}, "meta": meta}
+    return {"diagram": d, "idMap": id_map, "classes": classes, "mermaid": mermaid.to_mermaid(d, exp, styled=True),
+            "exportMermaid": mermaid.to_mermaid(d, exp), "breadcrumb": _breadcrumb(v, diagram_id),
+            "component": comp, "siblings": comp["diagrams"] if comp else {}, "meta": meta, "view": view,
+            "overlay": d.get("overlay", {})}
+
+
+@app.get("/api/repos/{owner}/{repo}/diagram/{diagram_id:path}")
+def diagram(owner: str, repo: str, diagram_id: str, expanded: str = "", ceiling: int | None = None, view: str = "current"):
+    exp = {e for e in expanded.split(",") if e}
+    return _diagram_response(owner, repo, unquote(diagram_id), exp, ceiling, view, None, True)
+
+
+@app.post("/api/repos/{owner}/{repo}/diagram/{diagram_id:path}")
+def diagram_with_draft(owner: str, repo: str, diagram_id: str, body: RenderBody):
+    """Preview of an unsaved edit session: same response as GET, with the draft operations applied server-side."""
+    return _diagram_response(owner, repo, unquote(diagram_id), set(body.expanded), body.ceiling, body.view, body.draft, False)
+
+
+# ---------------------------------------------------------------- amendments and plans (spec section 7)
+def _amend_summary(a: dict) -> dict:
+    return {"id": a["id"], "name": a["name"], "createdAt": a["createdAt"], "diagrams": overlays.scope(a["ops"]), "ops": len(a["ops"])}
+
+
+@app.get("/api/repos/{owner}/{repo}/amendments")
+def list_amendments(owner: str, repo: str):
+    _model(owner, repo)
+    return [{**_amend_summary(a), "detail": a["ops"]} for a in storage.load_amendments(owner, repo)]
+
+
+@app.post("/api/repos/{owner}/{repo}/amendments")
+def add_amendment(owner: str, repo: str, body: AmendmentBody):
+    _model(owner, repo)
+    ops = _mutate(lambda: overlays.validate_ops(body.ops))
+    if not ops:
+        raise HTTPException(400, "Nothing to save: the draft has no changes")
+    items = storage.load_amendments(owner, repo)
+    a = {"id": "a_" + uuid.uuid4().hex[:8], "name": body.name.strip() or f"Amendment {len(items) + 1}",
+         "createdAt": annotations.now(), "ops": ops}
+    storage.save_amendments(owner, repo, items + [a])
+    return _amend_summary(a)
+
+
+@app.delete("/api/repos/{owner}/{repo}/amendments/{amendment_id}")
+def revert_amendment(owner: str, repo: str, amendment_id: str):
+    """Reverting = resetting that change to what was generated. Later amendments keep applying."""
+    items = storage.load_amendments(owner, repo)
+    keep = [a for a in items if a["id"] != amendment_id]
+    if len(keep) == len(items):
+        raise HTTPException(404, "No such amendment")
+    storage.save_amendments(owner, repo, keep)
+    return {"ok": True}
+
+
+def _plan_summary(p: dict) -> dict:
+    return {"id": p["id"], "name": p["name"], "description": p.get("description", ""), "createdAt": p["createdAt"],
+            "updatedAt": p["updatedAt"], "diagrams": overlays.scope(p["ops"]), "ops": len(p["ops"])}
+
+
+def _plan(owner: str, repo: str, plan_id: str) -> dict:
+    try:
+        p = storage.load_plan(owner, repo, plan_id)
+    except ValueError:
+        p = None
+    if not p:
+        raise HTTPException(404, "No such plan")
+    return p
+
+
+@app.get("/api/repos/{owner}/{repo}/plans")
+def list_plans(owner: str, repo: str):
+    _model(owner, repo)
+    return [_plan_summary(p) for p in storage.list_plans(owner, repo)]
+
+
+@app.post("/api/repos/{owner}/{repo}/plans")
+def create_plan(owner: str, repo: str, body: PlanBody):
+    _model(owner, repo)
+    ts = annotations.now()
+    n = len(storage.list_plans(owner, repo)) + 1
+    p = {"id": "p_" + uuid.uuid4().hex[:8], "name": (body.name or "").strip() or f"Plan {n}", "description": (body.description or "").strip(),
+         "createdAt": ts, "updatedAt": ts, "ops": _mutate(lambda: overlays.validate_ops(body.ops or []))}
+    storage.save_plan(owner, repo, p)
+    return _plan_summary(p)
+
+
+@app.get("/api/repos/{owner}/{repo}/plans/{plan_id}")
+def get_plan(owner: str, repo: str, plan_id: str):
+    p = _plan(owner, repo, plan_id)
+    return {**_plan_summary(p), "detail": p["ops"]}
+
+
+@app.put("/api/repos/{owner}/{repo}/plans/{plan_id}")
+def update_plan(owner: str, repo: str, plan_id: str, body: PlanBody):
+    p = _plan(owner, repo, plan_id)
+    if body.name is not None and body.name.strip():
+        p["name"] = body.name.strip()
+    if body.description is not None:
+        p["description"] = body.description.strip()
+    if body.ops is not None:
+        p["ops"] = _mutate(lambda: overlays.validate_ops(body.ops))
+    p["updatedAt"] = annotations.now()
+    storage.save_plan(owner, repo, p)
+    return {**_plan_summary(p), "detail": p["ops"]}
+
+
+@app.delete("/api/repos/{owner}/{repo}/plans/{plan_id}")
+def delete_plan(owner: str, repo: str, plan_id: str):
+    try:
+        ok = storage.delete_plan(owner, repo, plan_id)
+    except ValueError:
+        ok = False
+    if not ok:
+        raise HTTPException(404, "No such plan")
+    # comments written inside the plan go with it (they were scoped to it)
+    data = storage.load_comments(owner, repo)
+    data["threads"] = {k: t for k, t in data.get("threads", {}).items() if t.get("plan") != plan_id}
+    storage.save_comments(owner, repo, data)
+    return {"ok": True}
 
 
 @app.get("/api/repos/{owner}/{repo}/component/{comp_id:path}")
@@ -246,7 +401,7 @@ def _mutate(fn):
     """Run an annotation edit, mapping validation errors to HTTP errors."""
     try:
         return fn()
-    except annotations.AnnotationError as e:
+    except (annotations.AnnotationError, overlays.OverlayError) as e:
         raise HTTPException(400, str(e))
     except KeyError:
         raise HTTPException(404, "Unknown comment thread")

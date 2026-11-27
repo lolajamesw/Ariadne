@@ -4,21 +4,24 @@ import type { AnnotationApi } from '../annotations';
 import type { ComponentDetail, DGroup, DNode, DiagramResponse, FileFunctions, Target } from '../types';
 import AnnotationBlock from './AnnotationBlock';
 import CommentsPanel from './CommentsPanel';
+import EditPanel, { Editor } from './EditPanel';
 
 type Props = {
   owner: string; repo: string; data: DiagramResponse; selectedId: string | null; expanded: Set<string>;
   onDive: (diagramId: string) => void; onSource: (path: string, start?: number, end?: number) => void;
   onToggleGroup: (id: string) => void; onSelect: (id: string | null) => void;
   annotations: AnnotationApi;
-  openTab: { tab: 'details' | 'comments'; nonce: number } | null;   // lets a badge click jump to the Comments tab
+  openTab: { tab: 'details' | 'comments' | 'edit'; nonce: number } | null;   // lets a badge click jump to the Comments tab
+  editor: Editor | null;   // set while an edit session is running; adds the Edit tab
 };
 
-export default function Inspector({ owner, repo, data, selectedId, expanded, onDive, onSource, onToggleGroup, onSelect, annotations, openTab }: Props) {
+export default function Inspector({ owner, repo, data, selectedId, expanded, onDive, onSource, onToggleGroup, onSelect, annotations, openTab, editor }: Props) {
   const { diagram: d, meta } = data;
   const node = d.nodes.find((n) => n.id === selectedId) ?? null;
   const group = d.groups.find((g) => g.id === selectedId) ?? null;
-  const [tab, setTab] = useState<'details' | 'comments'>('details');
+  const [tab, setTab] = useState<'details' | 'comments' | 'edit'>('details');
   useEffect(() => { if (openTab) setTab(openTab.tab); }, [openTab?.nonce]);
+  useEffect(() => { if (!editor && tab === 'edit') setTab('details'); }, [!!editor]);
 
   // Comments attach to the selected node, or to the whole diagram when nothing is selected. Groups are layout, not elements.
   const target: Target | null = group ? null : node ? { type: 'node', id: node.id } : { type: 'diagram', id: d.id };
@@ -36,7 +39,11 @@ export default function Inspector({ owner, repo, data, selectedId, expanded, onD
         : node?.type === 'class' ? <ClassPanel d={d} node={node} onSource={onSource} onSelect={onSelect} onDive={onDive} />
         : node?.type === 'step' ? <StepPanel node={node} onDive={onDive} onSource={onSource} />
         : node?.type === 'function' ? <FunctionPanel node={node} onDive={onDive} onSource={onSource} />
+        : node?.type === 'custom' ? <CustomPanel node={node} onSelect={onSelect} />
         : <DiagramPanel data={data} meta={meta} onDive={onDive} onSource={onSource} />}
+      {node && node.type !== 'custom' && node.description && <p className="node-desc">{node.description}</p>}
+      {node && node.planStatus && <div className="muted small">This {node.planStatus === 'added' ? 'is new in' : 'is changed by'} the selected plan.</div>}
+      {node && node.diff && <div className="muted small">Diff: {node.diff}.</div>}
       {node && <AnnotationBlock key={node.id} api={annotations} elementId={node.id} />}
     </>
   );
@@ -46,8 +53,10 @@ export default function Inspector({ owner, repo, data, selectedId, expanded, onD
       <div className="tabs">
         <button className={tab === 'details' ? 'tab on' : 'tab'} onClick={() => setTab('details')}>Details</button>
         <button className={tab === 'comments' ? 'tab on' : 'tab'} onClick={() => setTab('comments')}>Comments{openCount ? ` (${openCount})` : ''}</button>
+        {editor && <button className={tab === 'edit' ? 'tab on' : 'tab'} onClick={() => setTab('edit')}>Edit</button>}
       </div>
-      {tab === 'details' ? details
+      {tab === 'edit' && editor ? <EditPanel editor={editor} d={d} node={node} group={group} onSelect={onSelect} />
+        : tab === 'details' ? details
         : target ? <CommentsPanel api={annotations} target={target} links={links}
                                   heading={node ? node.label : d.title} />
         : <p className="muted small">Groups only organise the layout. Select one of its members to comment on it.</p>}
@@ -237,6 +246,22 @@ function FunctionPanel({ node, onDive, onSource }: { node: DNode; onDive: Props[
       <div className="kv"><span>File</span><span className="mono">{node.path}</span></div>
       {node.drill && <button className="btn primary block" onClick={() => onDive(node.drill!)}>Open flowchart</button>}
       {node.path && <button className="btn block" onClick={() => onSource(node.path!, node.meta?.line, node.meta?.endLine)}>View source</button>}
+    </>
+  );
+}
+
+/** A node added by an amendment or plan (or produced by merge / split). */
+function CustomPanel({ node, onSelect }: { node: DNode; onSelect: (id: string | null) => void }) {
+  return (
+    <>
+      <div className="muted small">{node.merged ? 'Merged node' : node.splitFrom ? 'Split node' : 'Added node'}</div>
+      <h3>{node.label}</h3>
+      {node.description && <p className="node-desc">{node.description}</p>}
+      {node.splitFrom && <p className="small">Split from <strong>{node.splitFromLabel ?? node.splitFrom}</strong></p>}
+      {!!node.members?.length && (<><h4>Stands for ({node.members.length})</h4>
+        <div className="list">{node.members.map((m) => <div key={m.id} className="list-row static"><span className="mono small">{m.label}</span></div>)}</div></>)}
+      {node.planStatus && <div className="muted small">Part of the selected plan.</div>}
+      <button className="link-btn plain" onClick={() => onSelect(null)}>Clear selection</button>
     </>
   );
 }
