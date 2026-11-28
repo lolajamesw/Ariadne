@@ -58,3 +58,28 @@ async def fetch_source(owner: str, repo: str, commit: str, path: str) -> str:
         if r.status_code != 200:
             raise GitHubError(f"Could not fetch {path} at {commit[:7]} ({r.status_code})", r.status_code)
         return r.text
+
+
+async def fetch_latest(owner: str, repo: str, branch: str) -> str:
+    async with httpx.AsyncClient(timeout=20) as c:
+        r = await c.get(f"https://api.github.com/repos/{owner}/{repo}/commits/{branch}", headers=_headers("application/vnd.github.sha"))
+        if r.status_code in (403, 429):
+            raise GitHubError("GitHub rate limit reached. Set GITHUB_TOKEN or try again later.", 429)
+        if r.status_code == 404:
+            raise GitHubError("Repository or branch not found.", 404)
+        r.raise_for_status()
+        return r.text.strip()
+
+
+async def compare(owner: str, repo: str, old: str, new: str) -> dict | None:
+    """Changed files between two commits via GitHub's compare endpoint, or None when it cannot be used (spec 10: then re-parse fully).
+    None for: failed call, rewritten history (diverged / not ahead), or a change too large to list."""
+    async with httpx.AsyncClient(timeout=30) as c:
+        r = await c.get(f"https://api.github.com/repos/{owner}/{repo}/compare/{old}...{new}", headers=_headers())
+    if r.status_code != 200:
+        return None
+    j = r.json()
+    files = j.get("files") or []
+    if j.get("status") not in ("ahead", "identical") or len(files) >= 300 or j.get("total_commits", 0) > 250:
+        return None
+    return {"files": sorted(f["filename"] for f in files), "commits": j.get("total_commits", 0)}

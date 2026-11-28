@@ -7,14 +7,9 @@ import RepoView from './components/RepoView';
 import Search from './components/Search';
 import Sidebar from './components/Sidebar';
 
-type Route = { owner: string; repo: string; diagramId: string } | null;
+import { hashFor, parseHashStr, Route } from './routes';
 
-function parseHashStr(h: string): Route {
-  const m = h.match(/^#\/repo\/([^/]+)\/([^/]+)\/(.+)$/);
-  return m ? { owner: decodeURIComponent(m[1]), repo: decodeURIComponent(m[2]), diagramId: decodeURIComponent(m[3]) } : null;
-}
 const parseHash = () => parseHashStr(location.hash);
-const hashFor = (owner: string, repo: string, diagramId: string) => `#/repo/${enc(owner)}/${enc(repo)}/${enc(diagramId)}`;
 
 export default function App() {
   const [route, setRoute] = useState<Route>(parseHash());
@@ -35,10 +30,18 @@ export default function App() {
   const loadRepos = useCallback(() => api<RepoMeta[]>('/repos').then(setRepos).catch(() => {}), []);
   useEffect(() => { loadRepos(); api<Settings>('/settings').then(setSettings).catch(() => {}); }, []);
   // A new repo means a fresh edit context: no session, Current view, and its plans/amendments loaded.
-  useEffect(() => { editRef.current.discard(); setView('current'); editRef.current.reload().catch(() => {}); }, [route?.owner, route?.repo]);
+  useEffect(() => { editRef.current.discard(); setView(parseHash()?.view ?? 'current'); editRef.current.reload().catch(() => {}); }, [route?.owner, route?.repo]);
 
   // ---- leaving a diagram with unsaved edits (spec section 7) ----
-  const commit = (hash: string) => { allowed.current = hash; if (location.hash !== hash) location.hash = hash; else setRoute(parseHash()); };
+  // a link may carry a node to focus and a view (plan / diff) to show
+  const applyRoute = () => {
+    const r = parseHash();
+    setRoute(r);
+    if (r?.view) setView(r.view);
+    if (r?.node) setFocus({ id: r.node, nonce: Date.now() });
+  };
+  useEffect(() => { const r = parseHash(); if (r?.node) setFocus({ id: r.node, nonce: Date.now() }); }, []);
+  const commit = (hash: string) => { allowed.current = hash; if (location.hash !== hash) location.hash = hash; else applyRoute(); };
   const resolveLeave = async (choice: 'save' | 'expand' | 'discard', p: { hash: string; diagram: string | null }, remember = false) => {
     if (remember) saveSettings({ leaveDiagram: choice });
     if (choice === 'save') {
@@ -62,7 +65,7 @@ export default function App() {
   const requestRef = useRef(request); requestRef.current = request;
   useEffect(() => {
     const h = () => {
-      if (location.hash === allowed.current) { setRoute(parseHash()); return; }
+      if (location.hash === allowed.current) { applyRoute(); return; }
       const target = location.hash;     // back/forward or a typed URL: put the old hash back, then ask like any other navigation
       history.replaceState(null, '', allowed.current || '#/');
       requestRef.current(target);
@@ -117,7 +120,8 @@ export default function App() {
           <RepoView key={`${route.owner}/${route.repo}/${route.diagramId}`} owner={route.owner} repo={route.repo}
                     diagramId={route.diagramId} dark={dark} ceilingVersion={ceilingVersion} focus={focus}
                     onNavigate={(id) => { setFocus(null); go(route.owner, route.repo, id); }} onHome={home} onDiagram={setCurrentDiagram}
-                    onAnnotationsChanged={() => setAnnotVersion((n) => n + 1)} view={view} setView={setView} edit={edit} />
+                    onAnnotationsChanged={() => setAnnotVersion((n) => n + 1)} view={view} setView={setView} edit={edit}
+                    onModelChanged={() => { loadRepos(); setCeilingVersion((n) => n + 1); }} />
         ) : (
           <Home repos={repos} dark={dark} onChanged={loadRepos} onOpen={(r) => go(r.owner, r.repo)} />
         )}

@@ -6,9 +6,10 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
-from . import annotations, config, overlays, flows, github, ingest, levels, mermaid, search, storage
+from . import annotations, bundle, config, orphans, overlays, flows, github, ingest, levels, mermaid, search, storage
 from .ids import mermaid_id
 
 app = FastAPI(title="Ariadne demo API")
@@ -69,6 +70,19 @@ class PlanBody(BaseModel):
     name: str | None = None
     description: str | None = None
     ops: list[dict] | None = None
+
+
+class OrphanRemoveBody(BaseModel):
+    kind: str                       # 'op' | 'comment' | 'note' | 'tag'
+    id: str | None = None           # thread id, or element id for notes and tags
+    ownerKind: str | None = None    # 'amendment' | 'plan' (for ops)
+    ownerId: str | None = None
+    index: int | None = None
+
+
+class ImportBody(BaseModel):
+    bundle: dict
+    replace: bool = False
 
 
 class SettingsBody(BaseModel):
@@ -461,3 +475,134 @@ _dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 if _dist.exists():
     from fastapi.staticfiles import StaticFiles
     app.mount("/", StaticFiles(directory=_dist, html=True), name="frontend")
+
+
+# ---------------------------------------------------------------- updating a repo (spec section 10)
+@app.post("/api/repos/{owner}/{repo}/update")
+async def update_repo(owner: str, repo: str):
+    """Check for a newer commit. Same commit: nothing happens. Otherwise start an update job that re-fetches the snapshot and
+    re-parses only the changed files (full re-parse when GitHub's compare cannot be used). Saved work is never rewritten."""
+    model = _model(owner, repo)
+    meta = model["meta"]
+    if meta.get("localPath"):       # bundled examples and `cli analyze` folders: re-read the folder
+        summary = ingest.update_local(owner, repo, model)
+        return {"upToDate": not (summary["added"] or summary["removed"] or summary["changed"]), "job": None, "summary": summary}
+    try:
+        latest = await github.fetch_latest(owner, repo, meta["branch"])
+    except github.GitHubError as e:
+        raise HTTPException(e.status, str(e))
+    if latest == meta["commit"]:
+        return {"upToDate": True, "job": None, "summary": None}
+    info = await github.compare(owner, repo, meta["commit"], latest)
+    job = ingest.start_update(meta, model, latest, info)
+    return {"upToDate": False, "job": job.to_dict(), "summary": None}
+
+
+def _orphans(owner: str, repo: str) -> dict:
+    model, v = _views(owner, repo)
+    plans = storage.list_plans(owner, repo)
+    return orphans.find(model, v, storage.load_comments(owner, repo), storage.load_notes(owner, repo),
+                        storage.load_amendments(owner, repo), plans)
+
+
+@app.get("/api/repos/{owner}/{repo}/orphans")
+def get_orphans(owner: str, repo: str):
+    return _orphans(owner, repo)
+
+
+def _remove_orphan_ops(owner: str, repo: str, rows: list[dict]) -> None:
+    by_owner: dict[tuple[str, str], set[int]] = {}
+    for r in rows:
+        by_owner.setdefault((r["kind"], r["ownerId"]), set()).add(r["index"])
+    for (kind, oid), idx in by_owner.items():
+        if kind == "amendment":
+            items = orphans.remove_ops(storage.load_amendments(owner, repo), oid, idx)
+            storage.save_amendments(owner, repo, [a for a in items if a["ops"]])
+        else:
+            p = storage.load_plan(owner, repo, oid)
+            if p:
+                p["ops"] = [o for i, o in enumerate(p["ops"]) if i not in idx]
+                p["updatedAt"] = annotations.now()
+                storage.save_plan(owner, repo, p)
+
+
+@app.post("/api/repos/{owner}/{repo}/orphans/remove")
+def remove_orphan(owner: str, repo: str, body: OrphanRemoveBody):
+    """Delete one orphaned item for good. Only items that are currently orphaned can be removed this way."""
+    cur = _orphans(owner, repo)
+    if body.kind == "op":
+        rows = [r for r in cur["ops"] if r["kind"] == body.ownerKind and r["ownerId"] == body.ownerId and r["index"] == body.index]
+        if not rows:
+            raise HTTPException(404, "That operation is not orphaned")
+        _remove_orphan_ops(owner, repo, rows)
+    elif body.kind == "comment":
+        if not any(t["id"] == body.id for t in cur["comments"]):
+            raise HTTPException(404, "That thread is not orphaned")
+        data = storage.load_comments(owner, repo)
+        data["threads"].pop(body.id, None)
+        storage.save_comments(owner, repo, data)
+    elif body.kind in ("note", "tag"):
+        if not any(r["id"] == body.id for r in cur["notes" if body.kind == "note" else "tags"]):
+            raise HTTPException(404, "That element is not orphaned")
+        notes = storage.load_notes(owner, repo)
+        (notes["notes"] if body.kind == "note" else notes["tags"]).pop(body.id, None)
+        storage.save_notes(owner, repo, notes)
+    else:
+        raise HTTPException(400, "kind must be op, comment, note or tag")
+    return _orphans(owner, repo)
+
+
+@app.post("/api/repos/{owner}/{repo}/orphans/clear")
+def clear_orphans(owner: str, repo: str):
+    cur = _orphans(owner, repo)
+    _remove_orphan_ops(owner, repo, cur["ops"])
+    data = storage.load_comments(owner, repo)
+    for t in cur["comments"]:
+        data["threads"].pop(t["id"], None)
+    storage.save_comments(owner, repo, data)
+    notes = storage.load_notes(owner, repo)
+    for r in cur["notes"]:
+        notes["notes"].pop(r["id"], None)
+    for r in cur["tags"]:
+        notes["tags"].pop(r["id"], None)
+    storage.save_notes(owner, repo, notes)
+    return _orphans(owner, repo)
+
+
+# ---------------------------------------------------------------- export / import (spec sections 6 and 11)
+@app.get("/api/repos/{owner}/{repo}/export/bundle")
+def export_bundle(owner: str, repo: str):
+    model = _model(owner, repo)
+    return bundle.export_bundle(model["meta"], storage.load_amendments(owner, repo), storage.list_plans(owner, repo),
+                                storage.load_comments(owner, repo), storage.load_notes(owner, repo))
+
+
+@app.post("/api/repos/{owner}/{repo}/import/bundle")
+def import_bundle(owner: str, repo: str, body: ImportBody):
+    _model(owner, repo)
+    try:
+        a, p, c, n, report = bundle.import_bundle(body.bundle, storage.load_amendments(owner, repo), storage.list_plans(owner, repo),
+                                                  storage.load_comments(owner, repo), storage.load_notes(owner, repo), body.replace)
+    except bundle.BundleError as e:
+        raise HTTPException(400, str(e))
+    storage.save_amendments(owner, repo, a)
+    keep = {x["id"] for x in p}
+    for old in storage.list_plans(owner, repo):
+        if old["id"] not in keep:
+            storage.delete_plan(owner, repo, old["id"])
+    for plan in p:
+        storage.save_plan(owner, repo, plan)
+    storage.save_comments(owner, repo, c)
+    storage.save_notes(owner, repo, n)
+    return report
+
+
+@app.get("/api/repos/{owner}/{repo}/export/mermaid", response_class=PlainTextResponse)
+def export_mermaid(owner: str, repo: str, view: str = "current"):
+    """Every diagram of the effective model as one Markdown file of Mermaid blocks (deterministic, no styling)."""
+    model, v = _views(owner, repo)
+    try:
+        return PlainTextResponse(bundle.mermaid_document(model, v, storage.load_amendments(owner, repo), _plans_map(owner, repo), view),
+                                 headers={"Content-Disposition": f'attachment; filename="{owner}__{repo}.mermaid.md"'})
+    except KeyError:
+        raise HTTPException(404, "No such plan")

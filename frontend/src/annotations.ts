@@ -12,10 +12,11 @@ export function useAnnotations(owner: string, repo: string, plan: string | null,
   const base = `/repos/${enc(owner)}/${enc(repo)}`;
   const q = plan ? `?plan=${enc(plan)}` : '';
 
+  const load = () => api<Annotations>(`${base}/annotations${q}`);
   useEffect(() => {
     let live = true;
     setData(null);
-    api<Annotations>(`${base}/annotations${q}`).then((r) => live && setData(r)).catch(() => {});
+    load().then((r) => live && setData(r)).catch(() => {});
     return () => { live = false; };
   }, [owner, repo, plan]);
 
@@ -26,7 +27,7 @@ export function useAnnotations(owner: string, repo: string, plan: string | null,
     };
     const put = (path: string, body: unknown) => api<Annotations>(path, { method: 'PUT', body: JSON.stringify(body) });
     return {
-      data, error,
+      data, error, reload: () => load().then(setData).catch(() => {}),
       addThread: (target: Target, text: string) => apply(post<Annotations>(`${base}/comments`, { target, text, plan })),
       reply: (id: string, text: string) => apply(post<Annotations>(`${base}/comments/${id}/reply${q}`, { text })),
       setStatus: (id: string, status: 'open' | 'resolved') => apply(post<Annotations>(`${base}/comments/${id}/status${q}`, { status })),

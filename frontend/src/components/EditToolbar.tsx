@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { ReactNode, useState } from 'react';
 import type { EditApi } from '../edit';
 import type { EditMode, Op, PlanSummary } from '../types';
 
@@ -6,10 +6,11 @@ type Props = {
   edit: EditApi; view: string; setView: (v: string) => void; editable: boolean; amendName: string; setAmendName: (s: string) => void;
   onStart: (mode: EditMode, plan?: PlanSummary | 'new', name?: string) => void;
   onSave: () => void; onDiscard: () => void; onManage: () => void; onAddNode: () => void; saving: boolean; error: string;
+  tools?: ReactNode;   // export, share link, update, orphans
 };
 
 /** View switcher (Current / plans / diffs) plus the Edit entry point, or the editing status once a session is running. */
-export default function EditToolbar({ edit, view, setView, editable, amendName, setAmendName, onStart, onSave, onDiscard, onManage, onAddNode, saving, error }: Props) {
+export default function EditToolbar({ edit, view, setView, editable, amendName, setAmendName, onStart, onSave, onDiscard, onManage, onAddNode, saving, error, tools }: Props) {
   const [menu, setMenu] = useState(false);
   const [planName, setPlanName] = useState('');
   const s = edit.session;
@@ -26,6 +27,7 @@ export default function EditToolbar({ edit, view, setView, editable, amendName, 
         </select>
       </label>
       <button className="btn" onClick={onManage} title="Revert amendments, rename or delete plans">Amendments &amp; plans</button>
+      {tools}
       <span className="spacer" />
       {!s ? (
         <div className="menu-wrap">

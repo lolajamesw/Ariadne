@@ -190,3 +190,11 @@ textarea:focus, .tag-input:focus { outline: 2px solid var(--accent-soft); border
 .canvas-content svg g.ar-diff-removed { opacity: .65; }
 .canvas-content svg g.ar-diff-removed rect, .canvas-content svg g.ar-diff-removed polygon, .canvas-content svg g.ar-diff-removed path { stroke: #dc2626 !important; stroke-width: 3px !important; stroke-dasharray: 3 4 !important; }
 .canvas-content svg g.ar-custom rect { stroke-dasharray: none; }
+
+/* ---- Part 6/7: export, update, orphans ---- */
+.menu hr { border: 0; border-top: 1px solid var(--border); margin: 6px 0; }
+.menu-item:disabled { opacity: .5; cursor: default; }
+.btn.warn-btn { border-color: #d97706; color: #b45309; }
+.file-list { max-height: 140px; overflow: auto; padding: 4px 8px; background: var(--panel-2); border-radius: 8px; }
+.modal.wide { width: min(760px, 94vw); max-height: 86vh; overflow: auto; }
+details summary { cursor: pointer; margin: 6px 0; }

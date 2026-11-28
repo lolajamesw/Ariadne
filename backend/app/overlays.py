@@ -105,6 +105,7 @@ class _D:
         self.nodes = {n["id"]: n for n in self.d["nodes"]}
         self.edges = {e["id"]: e for e in self.d["edges"]}
         self.skipped: list[dict] = []
+        self.cur = -1     # index (in the full operation list) of the operation being applied
 
     def status(self, item: dict, st: str):
         if self.track and item.get("planStatus") != "added":
@@ -145,7 +146,7 @@ class _D:
 
 
 def _skip(w: _D, op: dict, why: str):
-    w.skipped.append({"op": op["op"], "id": op.get("id") or op.get("ids"), "why": why})
+    w.skipped.append({"op": op["op"], "id": op.get("id") or op.get("ids"), "why": why, "n": w.cur})
 
 
 def _apply_one(w: _D, op: dict) -> None:
@@ -287,12 +288,13 @@ def _apply_one(w: _D, op: dict) -> None:
 
 def apply_ops(d: dict, ops: list[dict], track: bool = False) -> dict:
     """Apply, in order, the operations that belong to this diagram. Returns a new diagram; `d` is untouched."""
-    mine = [o for o in ops if o["diagram"] == d["id"]]
-    if not mine:
+    if not any(o["diagram"] == d["id"] for o in ops):
         return d
     w = _D(d, track)
-    for op in mine:
-        _apply_one(w, op)
+    for i, op in enumerate(ops):
+        if op["diagram"] == d["id"]:
+            w.cur = i
+            _apply_one(w, op)
     return w.finish()
 
 

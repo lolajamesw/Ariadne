@@ -46,8 +46,18 @@ export type SearchItem = {
 };
 export type Job = {
   id: string; owner: string; repo: string; status: 'running' | 'done' | 'cancelled' | 'error';
-  stage: string; stageIndex: number; stages: string[]; progress: number; message: string;
+  stage: string; stageIndex: number; stages: string[]; progress: number; message: string; summary?: UpdateSummary | null;
 };
+export type UpdateSummary = {
+  mode: 'incremental' | 'full'; added: string[]; removed: string[]; changed: string[]; reparsed: number; reused: number; githubChangedFiles?: string[] | null;
+};
+export type UpdateResult = { upToDate: boolean; job: Job | null; summary: UpdateSummary | null };
+export type OrphanOp = { kind: 'amendment' | 'plan'; ownerId: string; ownerName: string; index: number; diagram: string; op: string; target: unknown; why: string };
+export type Orphans = {
+  ops: OrphanOp[]; comments: (Thread & { why: string })[]; notes: { id: string; text: string; why: string }[];
+  tags: { id: string; tags: string[]; why: string }[]; count: number;
+};
+export type ImportReport = { amendments: number; plans: number; threads: number; notes: number; tags: number; skipped: string[]; mode: string };
 export type SourceResponse = { path: string; text: string; commit: string; githubUrl: string | null };
 
 export type FileFunctions = { functions: { id: string; qualname: string; line: number; endLine: number; hasFlow: boolean }[] };

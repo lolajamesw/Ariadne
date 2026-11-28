@@ -7,6 +7,7 @@ import type { Badge, DiagramResponse, Mark, Op, PlanSummary } from '../types';
 import ChangesModal from './ChangesModal';
 import Canvas, { CanvasHandle, NodeAction } from './Canvas';
 import EditToolbar from './EditToolbar';
+import RepoTools from './RepoTools';
 import Inspector from './Inspector';
 import SourceModal from './SourceModal';
 
@@ -15,12 +16,13 @@ type Props = {
   focus: { id: string; nonce: number } | null;
   onNavigate: (diagramId: string) => void; onHome: () => void; onDiagram: (id: string) => void;
   onAnnotationsChanged: () => void;   // tells the search box to refetch its index (annotations are searchable)
+  onModelChanged: () => void;                    // the repo was updated: rebuild everything that is derived from the model
   view: string; setView: (v: string) => void;   // 'current' | 'plan:<id>' | 'diff:<id>', kept across diagrams
   edit: EditApi;                                  // the unsaved edit session lives in App (this component remounts per diagram)
 };
 type Src = { path: string; start?: number; end?: number } | null;
 
-export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion, focus, onNavigate, onHome, onDiagram, onAnnotationsChanged, view, setView, edit }: Props) {
+export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion, focus, onNavigate, onHome, onDiagram, onAnnotationsChanged, onModelChanged, view, setView, edit }: Props) {
   const [data, setData] = useState<DiagramResponse | null>(null);
   const [svg, setSvg] = useState('');
   const [error, setError] = useState('');
@@ -179,7 +181,9 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
       </div>
       <EditToolbar edit={edit} view={view} setView={setView} editable={editable} amendName={amendName} setAmendName={setAmendName}
                    onStart={startEdit} onSave={saveDraft} onDiscard={discardDraft} onManage={() => setManage(true)} saving={saving} error={editErr}
-                   onAddNode={() => { setSelected(null); setTabReq({ tab: 'edit', nonce: Date.now() }); }} />
+                   onAddNode={() => { setSelected(null); setTabReq({ tab: 'edit', nonce: Date.now() }); }}
+                   tools={<RepoTools owner={owner} repo={repo} diagramId={diagramId} view={view} selected={selected} data={data} svg={svg} dark={dark}
+                                     onRefresh={() => { edit.reload().catch(() => {}); annotations.reload(); onAnnotationsChanged(); onModelChanged(); }} />} />
       {data?.overlay?.skipped?.length ? <div className="warn-banner small">{data.overlay.skipped.length} saved edit{data.overlay.skipped.length > 1 ? 's' : ''} no longer apply to this diagram (their target changed or is gone).</div> : null}
       {view !== 'current' && <div className="view-banner small">{view.startsWith('diff:') ? 'Diff view: green = added by the plan, amber = changed, red = removed.' : 'Showing a plan. Dashed or coloured elements are planned changes.'}</div>}
       <div className="workspace">

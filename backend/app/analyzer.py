@@ -6,6 +6,8 @@ Part 3 will add per-function `calls` and `flow` (branches) via the FLOW_HOOK bel
 NOTE: written against py-tree-sitter >= 0.23 (Language(tspython.language()), Parser(language)).
 """
 from __future__ import annotations
+import copy
+import hashlib
 import re
 from pathlib import Path
 from typing import Callable, Optional
@@ -198,20 +200,47 @@ def is_test_path(path: str) -> bool:
             or name.endswith("_test.py") or name == "conftest.py")
 
 
+RESOLVED_KEYS = ("status", "resolved", "candidates", "targetClass")   # written by calls.resolve_all, not by the parser
+
+
 def analyze(root: Path, scan_result, check_cancel: Callable[[], None] = lambda: None,
-            on_progress: Callable[[int, int], None] = lambda i, n: None) -> dict:
-    """Parse every scanned file into the raw model dicts (no diagrams yet)."""
+            on_progress: Callable[[int, int], None] = lambda i, n: None, previous: dict | None = None,
+            stats: dict | None = None) -> dict:
+    """Parse every scanned file into the raw model dicts (no diagrams yet).
+    With `previous` (the stored model), files whose content hash is unchanged are reused instead of re-parsed (spec 10);
+    the caller re-runs import and call resolution over the whole model, so edges to and from changed files refresh."""
     files, classes, funcs = {}, {}, {}
+    stats = stats if stats is not None else {}
+    stats.update(reused=0, parsed=0)
+    prev_files = (previous or {}).get("files", {})
     n = len(scan_result.py_files)
     for i, rel in enumerate(scan_result.py_files):
         check_cancel()
+        data = (root / rel).read_bytes()
+        sha = hashlib.sha1(data).hexdigest()
+        old = prev_files.get(ids.file_id(rel))
+        if old and old.get("sha") == sha and old.get("kind") == "python" and not old.get("parseError"):
+            rec = copy.deepcopy(old)
+            files[rec["id"]] = rec
+            for cid in rec["classes"]:
+                classes[cid] = copy.deepcopy(previous["classes"][cid])
+            for fid in rec["functions"]:
+                fn = copy.deepcopy(previous["functions"][fid])
+                for c in fn.get("calls", []):
+                    for k in RESOLVED_KEYS:
+                        c.pop(k, None)
+                funcs[fid] = fn
+            stats["reused"] += 1
+            continue
+        stats["parsed"] += 1
         try:
-            parsed = parse_python_file(rel, (root / rel).read_bytes())
+            parsed = parse_python_file(rel, data)
         except Exception as e:  # one bad file must not sink the whole repo
             files[ids.file_id(rel)] = {"id": ids.file_id(rel), "path": rel, "kind": "python", "lines": 0,
                                        "imports": [], "classes": [], "functions": [], "parseError": True, "error": str(e)}
             continue
         parsed["file"]["isTest"] = is_test_path(rel)
+        parsed["file"]["sha"] = sha
         files[parsed["file"]["id"]] = parsed["file"]
         classes.update(parsed["classes"])
         funcs.update(parsed["functions"])

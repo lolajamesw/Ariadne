@@ -10,8 +10,8 @@ Proof-of-concept code diagram generator (see `Ariadne_Demo_Specification.md`).
 | 3 Level 2: per-function flowcharts, call resolution, call-graph fallback | 6 | **done (extractor untested on real tree-sitter output, see below)** |
 | 4 Comments, notes, tags, roll-up badges | 7 (+ annotation search from 9) | **done (backend tested; frontend type-checked for syntax only, not run in a browser)** |
 | 5 Edit mode: amendments, plans, diff, undo/redo | 8 | **done (backend tested; frontend syntax-checked only, not run in a browser)** |
-| 6 Export/import, deep links, SVG/PNG | 9 | |
-| 7 Update via diffs, orphans | 10 | |
+| 6 Export/import, deep links, SVG/PNG | 9 | **done (backend tested; frontend syntax-checked only)** |
+| 7 Update via diffs, orphans | 10 | **done (backend tested; GitHub calls and the browser UI not run here)** |
 | 8 Polish against the references | 11 | |
 
 ## Run
@@ -73,3 +73,18 @@ Production-style: `cd frontend && npm run build`; the backend then serves `front
 * **API.** `GET /diagram/{id}?view=current|plan:<id>|diff:<id>`, `POST /diagram/{id}` (draft preview), `GET/POST /amendments`, `DELETE /amendments/{id}`, `GET/POST /plans`, `GET/PUT/DELETE /plans/{id}`.
 * Tests: `python tests/test_overlays.py`.
 * Known limits: other views (search index, annotations roll-up, source links) still use the generated model, so a node added by an overlay is not searchable and cannot be dived into; a plan abandoned right after "New plan" stays as an empty plan (delete it in Amendments & plans); promotion of amendments/plans is later by decision.
+
+## Export, import, deep links (Part 6)
+* **Mermaid.** `Export > Copy Mermaid / Download (.mmd)` give the diagram as shown (amendments plus the selected view) as clean structure-only Mermaid (`exportMermaid`). `All diagrams as Markdown` (`GET /export/mermaid?view=`) writes every diagram in a stable order with no styling, ready to commit; function flowcharts are exported per diagram view.
+* **SVG / PNG** are produced in the browser from the rendered diagram (PNG draws the SVG to a canvas; if a browser refuses SVGs with HTML labels you get a clear message, use SVG then). Comment badges and plan colours are overlays and are not part of the SVG.
+* **Bundle** (`GET /export/bundle`, `POST /import/bundle`): amendments, plans, comments, notes, tags; not the model. Import *merges* by default (existing items are never altered or duplicated; a colliding plan id gets a new id and its plan-scoped comments follow it; a bundle's note or tag for an element wins) or *replaces* everything. Malformed items are skipped and reported.
+* **Deep links:** `#/repo/<owner>/<repo>/<diagram>?node=<element>&view=<current|plan:id|diff:id>`. `Copy link` builds one from the current diagram, selection and view.
+* Tests: `python tests/test_bundle.py`.
+
+## Updating a repo and orphans (Part 7)
+* **Update** (`POST /update`): same commit -> nothing happens. Otherwise GitHub's compare endpoint says what changed; the latest snapshot is re-fetched (shallow clone) and only files whose content hash changed are re-parsed (`sha` is stored per file). Import and call resolution then re-run over the whole model, which is how edges to and from changed files refresh. Compare unusable (failed, rewritten history, 300+ files or 250+ commits) -> full re-parse. Models analyzed before this part have no hashes, so their first update is a full re-parse. Bundled examples and `cli analyze` folders update by re-reading the folder.
+* **Orphans** are computed against the current model, never stored as flags: operations that no longer apply (diagram or target gone), comments (node, link or diagram), notes and tags pointing at ids that no longer exist. Everything that still resolves is left exactly as it was; an orphan that comes back stops being one. `Orphaned items` lists them with per-item and bulk removal. Renames count as remove plus add. Ids created by overlays (`new:...`) are never treated as orphans.
+* Tests: `python tests/test_orphans.py` (including incremental re-analysis with a stubbed parser; the real tree-sitter path is unverified here).
+
+## Tests
+`cd backend && for t in levels flows annotations overlays orphans bundle extract_fake; do python tests/test_$t.py; done`
