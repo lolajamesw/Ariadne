@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, apiText, enc, post } from '../api';
 import { hashFor } from '../routes';
-import type { DiagramResponse, ImportReport, Job, Orphans, UpdateResult } from '../types';
+import type { EditApi } from '../edit';
+import type { DiagramResponse, EditMode, ImportReport, Job, Orphans, PlanSummary, UpdateResult } from '../types';
 
 type Props = {
   owner: string; repo: string; diagramId: string; view: string; selected: string | null; data: DiagramResponse | null; svg: string; dark: boolean;
@@ -31,57 +32,89 @@ async function svgToPng(svg: string, dark: boolean): Promise<Blob> {
     const c = document.createElement('canvas');
     c.width = Math.round(w * scale); c.height = Math.round(h * scale);
     const ctx = c.getContext('2d')!;
-    ctx.fillStyle = dark ? '#1b1d23' : '#ffffff'; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.fillStyle = dark ? '#28282b' : '#f6efe1'; ctx.fillRect(0, 0, c.width, c.height);
     ctx.drawImage(img, 0, 0, c.width, c.height);
     return await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('PNG export failed (the image may be too large).'))), 'image/png'));
   } finally { URL.revokeObjectURL(url); }
 }
 
-export default function RepoTools({ owner, repo, diagramId, view, selected, data, svg, dark, onRefresh }: Props) {
+type MenuProps = {
+  edit: EditApi; setView: (v: string) => void; onStart: (mode: EditMode, plan?: PlanSummary | 'new', name?: string) => void;
+  onManage: () => void; onReset: () => void;
+};
+
+export default function RepoTools({ owner, repo, diagramId, view, selected, data, svg, dark, onRefresh, edit, setView, onStart, onManage, onReset }: Props & MenuProps) {
   const base = `/repos/${enc(owner)}/${enc(repo)}`;
-  const [menu, setMenu] = useState<'export' | null>(null);
+  const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
+  const [planName, setPlanName] = useState('');
   const [modal, setModal] = useState<'update' | 'import' | 'orphans' | null>(null);
   const [orphanCount, setOrphanCount] = useState(0);
+  const wrap = useRef<HTMLDivElement>(null);
   const flash = (m: string) => { setNote(m); setTimeout(() => setNote(''), 3500); };
   const refreshOrphans = () => api<Orphans>(`${base}/orphans`).then((o) => setOrphanCount(o.count)).catch(() => {});
   useEffect(() => { refreshOrphans(); }, [owner, repo]);
+  useEffect(() => {   // close on any click outside the menu
+    if (!open) return;
+    const h = (e: MouseEvent) => { if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', h);
+    return () => document.removeEventListener('mousedown', h);
+  }, [open]);
 
   const name = `${slug(owner)}__${slug(repo)}__${slug(diagramId)}`;
-  const guard = (f: () => Promise<void>) => async () => { setMenu(null); try { await f(); } catch (e) { flash((e as Error).message); } };
-  const copyLink = guard(async () => {
-    await navigator.clipboard.writeText(location.origin + location.pathname + hashFor(owner, repo, diagramId, { node: selected, view }));
-    flash(selected ? 'Link to this diagram and node copied' : 'Link to this diagram copied');
-  });
+  const run = (f: () => Promise<void> | void) => async () => { setOpen(false); try { await f(); } catch (e) { flash((e as Error).message); } };
+  const item = (label: string, onClick: () => void, opts: { hint?: string; disabled?: boolean } = {}) => (
+    <button className="menu-item" disabled={opts.disabled} onClick={onClick}><strong>{label}</strong>{opts.hint && <span className="muted small">{opts.hint}</span>}</button>);
 
   return (
-    <>
-      <button className="btn" onClick={copyLink} title="Copy a link to this diagram, the selected node and the selected view">🔗 Copy link</button>
-      <div className="menu-wrap">
-        <button className="btn" onClick={() => setMenu(menu ? null : 'export')}>⤓ Export</button>
-        {menu && (
-          <div className="menu" onMouseLeave={() => setMenu(null)}>
-            <button className="menu-item" disabled={!data} onClick={guard(async () => { await navigator.clipboard.writeText(data!.exportMermaid); flash('Mermaid copied'); })}>
-              <strong>Copy Mermaid</strong><span className="muted small">This diagram as shown (amendments and the selected view), structure only</span></button>
-            <button className="menu-item" disabled={!data} onClick={guard(async () => download(name + '.mmd', data!.exportMermaid + '\n', 'text/plain'))}><strong>Download Mermaid (.mmd)</strong></button>
-            <button className="menu-item" onClick={guard(async () => download(`${slug(owner)}__${slug(repo)}.mermaid.md`, await apiText(`${base}/export/mermaid?view=${enc(view)}`), 'text/markdown'))}>
-              <strong>All diagrams as Markdown</strong><span className="muted small">Every diagram in stable order, ready to commit</span></button>
-            <button className="menu-item" disabled={!svg} onClick={guard(async () => download(name + '.svg', svg, 'image/svg+xml'))}><strong>Download SVG</strong></button>
-            <button className="menu-item" disabled={!svg} onClick={guard(async () => download(name + '.png', await svgToPng(svg, dark), 'image/png'))}><strong>Download PNG</strong></button>
-            <hr />
-            <button className="menu-item" onClick={guard(async () => download(`${slug(owner)}__${slug(repo)}.ariadne-bundle.json`, JSON.stringify(await api(`${base}/export/bundle`), null, 2), 'application/json'))}>
-              <strong>Export my work (bundle)</strong><span className="muted small">Amendments, plans, comments, notes and tags. Not the model.</span></button>
-            <button className="menu-item" onClick={() => { setMenu(null); setModal('import'); }}><strong>Import a bundle…</strong></button>
+    <div className="menu-wrap" ref={wrap}>
+      {note && <span className="muted small menu-note">{note}</span>}
+      <button className={'icon-btn more' + (orphanCount ? ' has-warn' : '')} title="View, edit, share and export" onClick={() => setOpen(!open)}>⋯</button>
+      {open && (
+        <div className="menu right">
+          <div className="menu-head">View</div>
+          <div className="menu-row">
+            <select value={view} onChange={(e) => { setView(e.target.value); setOpen(false); }}>
+              <option value="current">Current</option>
+              {edit.plans.map((p) => <option key={p.id} value={`plan:${p.id}`}>Plan: {p.name}</option>)}
+              {edit.plans.map((p) => <option key={'d' + p.id} value={`diff:${p.id}`}>Diff: Current → {p.name}</option>)}
+            </select>
           </div>
-        )}
-      </div>
-      <button className="btn" onClick={() => setModal('update')} title="Check GitHub for a newer commit">⟳ Update</button>
-      <button className={orphanCount ? 'btn warn-btn' : 'btn'} onClick={() => setModal('orphans')} title="Saved work whose target no longer exists">Orphaned items{orphanCount ? ` (${orphanCount})` : ''}</button>
-      {note && <span className="muted small">{note}</span>}
+          {item('Reset view', run(onReset), { hint: 'Fit the diagram and collapse expanded bundles' })}
+
+          <div className="menu-head">Edit</div>
+          {edit.session
+            ? <div className="menu-row muted small">Editing in progress. Save or discard to start another.</div>
+            : <>
+                {item('Edit as an amendment', run(() => onStart('amendment')), { hint: 'Correct how this describes the code today. Shows for everyone.' })}
+                {edit.plans.map((p) => item(`Edit plan: ${p.name}`, run(() => onStart('plan', p)), { hint: `${p.ops} change${p.ops === 1 ? '' : 's'}` }))}
+                <div className="menu-row"><input type="text" placeholder="New plan name" value={planName} onChange={(e) => setPlanName(e.target.value)} />
+                  <button className="btn" onClick={run(() => { onStart('plan', 'new', planName); setPlanName(''); })}>Create</button></div>
+              </>}
+          {item('Amendments & plans…', run(onManage), { hint: 'Revert amendments, rename or delete plans' })}
+
+          <div className="menu-head">Share and export</div>
+          {item('Copy link', run(async () => {
+            await navigator.clipboard.writeText(location.origin + location.pathname + hashFor(owner, repo, diagramId, { node: selected, view }));
+            flash(selected ? 'Link to this diagram and node copied' : 'Link to this diagram copied');
+          }), { hint: 'This diagram, the selected node and the view' })}
+          {item('Copy Mermaid', run(async () => { await navigator.clipboard.writeText(data!.exportMermaid); flash('Mermaid copied'); }), { disabled: !data })}
+          {item('Download Mermaid (.mmd)', run(() => download(name + '.mmd', data!.exportMermaid + '\n', 'text/plain')), { disabled: !data })}
+          {item('All diagrams as Markdown', run(async () => download(`${slug(owner)}__${slug(repo)}.mermaid.md`, await apiText(`${base}/export/mermaid?view=${enc(view)}`), 'text/markdown')), { hint: 'Stable order, ready to commit' })}
+          {item('Download SVG', run(() => download(name + '.svg', svg, 'image/svg+xml')), { disabled: !svg })}
+          {item('Download PNG', run(async () => download(name + '.png', await svgToPng(svg, dark), 'image/png')), { disabled: !svg })}
+          {item('Export my work (bundle)', run(async () => download(`${slug(owner)}__${slug(repo)}.ariadne-bundle.json`, JSON.stringify(await api(`${base}/export/bundle`), null, 2), 'application/json')), { hint: 'Amendments, plans, comments, notes, tags' })}
+          {item('Import a bundle…', () => { setOpen(false); setModal('import'); })}
+
+          <div className="menu-head">Repository</div>
+          {item('Update from GitHub…', () => { setOpen(false); setModal('update'); }, { hint: 'Check for a newer commit' })}
+          {item(`Orphaned items${orphanCount ? ` (${orphanCount})` : ''}`, () => { setOpen(false); setModal('orphans'); }, { hint: 'Saved work whose target no longer exists' })}
+        </div>
+      )}
       {modal === 'update' && <UpdateModal base={base} onClose={() => { setModal(null); refreshOrphans(); }} onDone={() => { onRefresh(); refreshOrphans(); }} onOrphans={() => setModal('orphans')} />}
       {modal === 'import' && <ImportModal base={base} onClose={() => setModal(null)} onDone={() => { onRefresh(); refreshOrphans(); }} />}
       {modal === 'orphans' && <OrphansModal base={base} onClose={() => { setModal(null); refreshOrphans(); onRefresh(); }} />}
-    </>
+    </div>
   );
 }
 
@@ -193,7 +226,13 @@ function OrphansModal({ base, onClose }: { base: string; onClose: () => void }) 
   const [o, setO] = useState<Orphans | null>(null);
   const [err, setErr] = useState('');
   useEffect(() => { api<Orphans>(`${base}/orphans`).then(setO).catch((e) => setErr((e as Error).message)); }, []);
-  const run = (path: string, body?: unknown) => post<Orphans>(`${base}${path}`, body).then(setO).catch((e) => setErr((e as Error).message));
+  const [busy, setBusy] = useState(false);
+  const run = async (path: string, body?: unknown) => {
+    setBusy(true); setErr('');
+    try { setO(await post<Orphans>(`${base}${path}`, body)); }
+    catch (e) { setErr(`Could not remove it: ${(e as Error).message}`); }
+    setBusy(false);
+  };
   const t = (x: unknown) => (Array.isArray(x) ? x.join(' → ') : String(x));
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -206,18 +245,18 @@ function OrphansModal({ base, onClose }: { base: string; onClose: () => void }) 
         {o && o.ops.length > 0 && <><h4>Amendment and plan operations ({o.ops.length})</h4><div className="list">{o.ops.map((r) => (
           <div key={`${r.kind}${r.ownerId}${r.index}`} className="list-row static"><div><strong>{r.kind === 'plan' ? 'Plan' : 'Amendment'} “{r.ownerName}”</strong>: {r.op} <span className="mono small">{t(r.target)}</span>
             <div className="muted small">{r.diagram} · {r.why}</div></div>
-            <button className="btn" onClick={() => run('/orphans/remove', { kind: 'op', ownerKind: r.kind, ownerId: r.ownerId, index: r.index })}>Remove</button></div>))}</div></>}
+            <button className="btn" disabled={busy} onClick={() => run('/orphans/remove', { kind: 'op', ownerKind: r.kind, ownerId: r.ownerId, index: r.index })}>Remove</button></div>))}</div></>}
         {o && o.comments.length > 0 && <><h4>Comments ({o.comments.length})</h4><div className="list">{o.comments.map((c) => (
           <div key={c.id} className="list-row static"><div>{c.comments[0].text.slice(0, 140)}<div className="muted small mono">{c.target.type}: {c.target.id}</div></div>
-            <button className="btn" onClick={() => run('/orphans/remove', { kind: 'comment', id: c.id })}>Remove</button></div>))}</div></>}
+            <button className="btn" disabled={busy} onClick={() => run('/orphans/remove', { kind: 'comment', id: c.id })}>Remove</button></div>))}</div></>}
         {o && o.notes.length > 0 && <><h4>Notes ({o.notes.length})</h4><div className="list">{o.notes.map((n) => (
           <div key={n.id} className="list-row static"><div>{n.text.slice(0, 140)}<div className="muted small mono">{n.id}</div></div>
-            <button className="btn" onClick={() => run('/orphans/remove', { kind: 'note', id: n.id })}>Remove</button></div>))}</div></>}
+            <button className="btn" disabled={busy} onClick={() => run('/orphans/remove', { kind: 'note', id: n.id })}>Remove</button></div>))}</div></>}
         {o && o.tags.length > 0 && <><h4>Tags ({o.tags.length})</h4><div className="list">{o.tags.map((n) => (
           <div key={n.id} className="list-row static"><div>{n.tags.join(', ')}<div className="muted small mono">{n.id}</div></div>
-            <button className="btn" onClick={() => run('/orphans/remove', { kind: 'tag', id: n.id })}>Remove</button></div>))}</div></>}
+            <button className="btn" disabled={busy} onClick={() => run('/orphans/remove', { kind: 'tag', id: n.id })}>Remove</button></div>))}</div></>}
         <div className="row end">
-          {o && o.count > 0 && <button className="btn danger" onClick={() => { if (confirm(`Permanently delete all ${o.count} orphaned items?`)) run('/orphans/clear'); }}>Remove all</button>}
+          {o && o.count > 0 && <button className="btn danger" disabled={busy} onClick={() => { if (confirm(`Permanently delete all ${o.count} orphaned items?`)) run('/orphans/clear'); }}>Remove all</button>}
           <button className="btn primary" onClick={onClose}>Done</button>
         </div>
       </div>

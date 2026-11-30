@@ -63,7 +63,7 @@ def test_step_link_and_diagram_rollup():
     step = "func:api/routes.py::create_user#1.c0"
     A.new_thread(data, {"type": "node", "id": step}, "step note")
     A.new_thread(data, {"type": "link", "id": "comp:api->comp:services:aggregate"}, "coupling")
-    A.new_thread(data, {"type": "diagram", "id": "fm:comp:db"}, "db map needs work")
+    A.new_thread(data, {"type": "diagram", "id": "uml:comp:db"}, "db map needs work")
     A.new_thread(data, {"type": "diagram", "id": "flow:func:api/routes.py::create_user"}, "flow-level")
     c = A.compute_counts(A.visible_threads(data, None), v)
     assert c[step]["ownOpen"] == 1

@@ -120,9 +120,12 @@ function ComponentPanel({ owner, repo, node, onDive, onSource }: { owner: string
       {!!node.meta?.classes && <div className="kv"><span>Classes</span><span>{node.meta.classes}</span></div>}
       {node.analyzed === false && <p className="muted small">No Python was found here, so this component is listed but not analyzed.</p>}
       <h4>Explore this component</h4>
+      {!dg.sub && !dg.uml && !dg.filemap && <p className="muted small">{node.analyzed === false ? 'A single file, so there is no diagram to open.' : 'A single file: it is absorbed into this node, so its contents are listed below instead of in a diagram of their own.'}</p>}
       {dg.sub && <button className="btn primary block" onClick={() => onDive(dg.sub)}>Expand component</button>}
       {dg.uml && <button className="btn block" onClick={() => onDive(dg.uml)}>Open UML</button>}
       {dg.filemap && <button className="btn block" onClick={() => onDive(dg.filemap)}>{node.analyzed === false ? 'Open file list' : 'Open file map'}</button>}
+      {!dg.sub && !dg.uml && !dg.filemap && detail?.fileDetails.length === 1 && detail.fileDetails[0].kind === 'python' &&
+        <SoleFile owner={owner} repo={repo} fileId={detail.fileDetails[0].id} path={detail.fileDetails[0].path} onDive={onDive} onSource={onSource} />}
       <h4>Files{detail ? ` (${detail.files.length})` : ''}</h4>
       <div className="list">
         {detail?.fileDetails.map((f) => (
@@ -133,6 +136,26 @@ function ComponentPanel({ owner, repo, node, onDive, onSource }: { owner: string
         ))}
         {!detail && <div className="muted small">Loading…</div>}
       </div>
+    </>
+  );
+}
+
+/** The functions of a component that is a single file (absorbed into its node), each opening its flowchart. */
+function SoleFile({ owner, repo, fileId, path, onDive, onSource }: { owner: string; repo: string; fileId: string; path: string; onDive: Props['onDive']; onSource: Props['onSource'] }) {
+  const [fns, setFns] = useState<FileFunctions['functions'] | null>(null);
+  useEffect(() => {
+    let live = true;
+    api<FileFunctions>(`/repos/${enc(owner)}/${enc(repo)}/element/${enc(fileId)}`).then((r) => live && setFns(r.functions ?? [])).catch(() => {});
+    return () => { live = false; };
+  }, [owner, repo, fileId]);
+  return (
+    <>
+      <button className="btn block" onClick={() => onSource(path)}>View source</button>
+      {!!fns?.length && <><h4>Functions and methods ({fns.length})</h4>
+        <div className="list">{fns.map((f) => (
+          <button key={f.id} className="list-row" disabled={!f.hasFlow} onClick={() => onDive(`flow:${f.id}`)}>
+            <span className="mono">{f.qualname}</span><span className="muted small">{f.hasFlow ? 'flowchart' : `line ${f.line}`}</span>
+          </button>))}</div></>}
     </>
   );
 }
@@ -205,6 +228,8 @@ function ClassPanel({ d, node, onSource, onSelect, onDive }: { d: Props['data'][
       <Links title="Extends / extended by" rows={[...n.usedBy.filter((r) => r.kind === 'inherit'), ...n.uses.filter((r) => r.kind === 'inherit')]} onSelect={onSelect} />
       <Links title="Has" rows={n.uses.filter((r) => r.kind === 'compose')} onSelect={onSelect} />
       <Links title="Part of" rows={n.usedBy.filter((r) => r.kind === 'compose')} onSelect={onSelect} />
+      <Links title="Uses" rows={n.uses.filter((r) => r.kind === 'uses')} onSelect={onSelect} />
+      <Links title="Used by" rows={n.usedBy.filter((r) => r.kind === 'uses')} onSelect={onSelect} />
     </>
   );
 }
@@ -212,9 +237,10 @@ function ClassPanel({ d, node, onSource, onSelect, onDive }: { d: Props['data'][
 function GroupPanel({ d, group, open, onToggle, onSelect }: { d: Props['data']['diagram']; group: DGroup; open: boolean; onToggle: () => void; onSelect: Props['onSelect'] }) {
   return (
     <>
-      <div className="muted small">Group</div>
+      <div className="muted small">Bundle</div>
       <h3>{group.label}</h3>
-      <button className="btn primary block" onClick={onToggle}>{open ? 'Collapse group' : 'Expand group'}</button>
+      <p className="muted small">A bundle of {group.members.length} items, grouped to keep this diagram readable. Expanding it shows them in place.</p>
+      <button className="btn primary block" onClick={onToggle}>{open ? 'Collapse bundle' : 'Expand bundle'}</button>
       <h4>Members ({group.members.length})</h4>
       <div className="list">{group.members.map((m) => (
         <button key={m} className="list-row" onClick={() => onSelect(m)}>

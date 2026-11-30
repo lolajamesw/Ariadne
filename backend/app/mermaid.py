@@ -1,6 +1,8 @@
 """Deterministic Mermaid emitter (spec section 6). Same IR in -> byte-identical text out:
 sorted nodes/edges, ids derived from stable ids, no timestamps or random values."""
 from __future__ import annotations
+import math
+import re
 from .ids import mermaid_id
 
 MAX_UML_ATTRS = 10
@@ -53,7 +55,7 @@ def _edges(d: dict, rep: dict[str, str]):
 def to_mermaid(d: dict, expanded: set[str] | None = None, styled: bool = False) -> str:
     """`styled=True` appends linkStyle lines for plan/diff views (used for rendering only; exports leave it off)."""
     expanded = expanded or set()
-    text = _uml(d, expanded) if d["kind"] == "uml" else _flowchart(d, expanded)
+    text = _uml(d, expanded) if d["kind"] == "uml" else _flowchart(d, expanded, layout=styled)
     if styled:
         rep = _visible_map(d, expanded)
         extra = [f"  linkStyle {i} {STATUS_STYLE[e['status']]}" for i, e in enumerate(_edges(d, rep)) if e.get("status") in STATUS_STYLE]
@@ -86,7 +88,29 @@ def _node_line(n: dict) -> str:
     return f'{mermaid_id(n["id"])}{open_}"{_q(label)}"{close}'
 
 
-def _flowchart(d: dict, expanded: set[str]) -> str:
+GRID_KINDS = {"overview", "filemap", "filelist", "subcomponents", "callgraph"}
+GRID_MIN = 6
+
+
+def _grid_hints(d: dict, rep: dict[str, str], inside: set[str]) -> list[str]:
+    """Layout hint for rendering only: a diagram with many unrelated roots would be one long row. Chain the roots with invisible
+    links in runs of about sqrt(n), so they fall into a roughly square block. Not part of exported Mermaid."""
+    if d["kind"] not in GRID_KINDS:
+        return []
+    edges = _edges(d, rep)
+    targets = {e["target"] for e in edges}
+    roots = sorted(v for v in set(rep.values()) if v not in targets and v not in inside)
+    if len(roots) < GRID_MIN:
+        return []
+    run = math.ceil(math.sqrt(len(roots)))
+    out = []
+    for i in range(0, len(roots), run):
+        chunk = roots[i:i + run]
+        out += [f"  {mermaid_id(a)} ~~~ {mermaid_id(b)}" for a, b in zip(chunk, chunk[1:])]
+    return out
+
+
+def _flowchart(d: dict, expanded: set[str], layout: bool = False) -> str:
     rep = _visible_map(d, expanded)
     direction = d.get("direction", "TD")
     lines = [f"flowchart {direction}"]
@@ -109,6 +133,9 @@ def _flowchart(d: dict, expanded: set[str]) -> str:
         a, b = mermaid_id(e["source"]), mermaid_id(e["target"])
         arrow = "-.->" if e["kind"] in DASHED_KINDS else "-->"
         lines.append(f'  {a} {arrow}|{_q(e["label"])}| {b}' if e["label"] else f"  {a} {arrow} {b}")
+    if layout:
+        open_members = {m for g in d.get("groups", []) if g["id"] in expanded or not g.get("collapsed", True) for m in g["members"]}
+        lines += _grid_hints(d, rep, open_members)
     return "\n".join(lines) + "\n"
 
 
@@ -129,22 +156,38 @@ def _class_block(n: dict, indent: str) -> list[str]:
     return out
 
 
+def uml_namespaces(d: dict) -> dict[str, str]:
+    """group id -> the readable, unique namespace name used in classDiagram text (it is the only title Mermaid can show)."""
+    used: set[str] = set()
+    out: dict[str, str] = {}
+    for g in sorted(d.get("groups", []), key=lambda g: g["id"]):
+        name = re.sub(r"[^A-Za-z0-9]+", "_", re.sub(r"\s*\(\d+\)$", "", g["label"])).strip("_") or "group"
+        if name[0].isdigit():
+            name = "g_" + name
+        n, k = name, 2
+        while n in used:
+            n, k = f"{name}_{k}", k + 1
+        used.add(n)
+        out[g["id"]] = n
+    return out
+
+
 def _uml(d: dict, expanded: set[str]) -> str:
     rep = _visible_map(d, expanded)
+    ns = uml_namespaces(d)
     lines = ["classDiagram"]
     node_by_id = {n["id"]: n for n in d["nodes"]}
     in_group = set()
     for g in sorted(d.get("groups", []), key=lambda g: g["id"]):
         in_group.update(g["members"])
         if g["id"] in expanded or not g.get("collapsed", True):
-            lines.append(f'  namespace {mermaid_id(g["id"])} {{')
+            lines.append(f'  namespace {ns[g["id"]]} {{')
             for m in sorted(g["members"]):
                 lines.extend(_class_block(node_by_id[m], "    "))
             lines.append("  }")
         else:
             gid = mermaid_id(g["id"])
             lines.append(f'  class {gid}["{_q(g["label"])}"]')
-            lines.append(f"  <<group>> {gid}")
     for n in sorted(d["nodes"], key=lambda n: n["id"]):
         if n["id"] not in in_group:
             lines.extend(_class_block(n, "  "))
@@ -152,6 +195,8 @@ def _uml(d: dict, expanded: set[str]) -> str:
         a, b = mermaid_id(e["source"]), mermaid_id(e["target"])
         if e["kind"] == "inherit":
             lines.append(f"  {a} <|-- {b}")
+        elif e["kind"] == "uses":
+            lines.append(f"  {a} ..> {b}")
         else:
             lines.append(f"  {a} *-- {b}")
     return "\n".join(lines) + "\n"

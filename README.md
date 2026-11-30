@@ -88,3 +88,12 @@ Production-style: `cd frontend && npm run build`; the backend then serves `front
 
 ## Tests
 `cd backend && for t in levels flows annotations overlays orphans bundle extract_fake; do python tests/test_$t.py; done`
+
+## UI revision (after Part 7)
+* **Palette:** tan with burgundy accents in light mode; the tan becomes dark grey in dark mode (CSS variables in `styles.css`, Mermaid theme in `mermaidRender.ts`). Nodes have rounded corners (also in exported SVG/PNG via `themeCSS`).
+* **Header:** a `‹` back button, the diagram title, and a bar below with `repo › Overview › ...` and a discreet `⋯` menu holding View (current / plan / diff), Reset view, edit entry points, Amendments & plans, Copy link, all exports, Update and Orphaned items. The editing bar appears only while an edit session is running.
+* **Interaction:** single click selects and shows Details; double-click dives in (pointer capture used to swallow clicks); the hover actions no longer vanish on the way to them; expanding or collapsing a bundle re-centres on it.
+* **Icons and bundles:** every node carries a type icon (role icons for components: api, db, auth, ...); a collapsed bundle is drawn as a stack with a stack icon and a tooltip explaining that it is a bundle made to conserve space; expanded bundles get a framed header. The mini-map keeps the diagram's own styling.
+* **Level rules changed on request** (this replaces the earlier "every component gets a file map"): a component with at least 2 classes gets a UML diagram *instead of* a file map; otherwise a file map. No diagram is ever drawn for a single node: chains of single-child folders are compacted into one component (`a/b/c`), and a lone file (or file + one class) is absorbed into its component node, whose details list its functions and flowcharts. UML now has "uses" edges (class A's methods call or construct class B). UML bundles are made only as far as needed, a single class is never bundled alone, and bundle names are readable. Collapsed bundles and member-less classes no longer show empty compartments.
+* **Layout:** diagrams with many unrelated roots get invisible layout links when rendered (about a square block instead of one long row); exports do not contain them. UML diagrams have no such hint (Mermaid class diagrams cannot take invisible links), so they rely on the new "uses" edges and bundling.
+* **Orphans:** link existence is now judged by whether both ends still exist; removal is idempotent and errors show in the dialog.

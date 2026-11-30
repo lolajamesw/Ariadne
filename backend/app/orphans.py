@@ -50,15 +50,12 @@ class Checker:
         return eid in self._static()[0]
 
     def link(self, eid: str) -> bool:
+        """A link exists when the generated model has that edge, or when both of its ends still exist (call graphs and flowcharts
+        are built per function, so an edge can sit in a diagram centred on a different function than its source)."""
         if eid in self._static()[1]:
             return True
-        src = eid.split("->", 1)[0]
-        fid = src.split("#", 1)[0]
-        for did in (f"flow:{fid}", f"calls:{fid}"):
-            d = self.diagram(did)
-            if d and any(e["id"] == eid for e in d["edges"]):
-                return True
-        return False
+        ends = A.edge_ends(eid)
+        return len(ends) == 2 and all(self.node(e) for e in ends)
 
     def diagram_exists(self, did: str) -> bool:
         return self.diagram(did) is not None

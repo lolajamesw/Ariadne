@@ -134,13 +134,18 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
     setHighlight(focus.id); setSelected(focus.id); setFocusNonce((n) => n + 1);
   }, [focus?.nonce, data]);
 
-  const toggleGroup = useCallback((id: string) => setExpanded((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; }), []);
+  // Opening or closing a bundle re-lays the diagram out, so bring the bundle back to the middle of the view afterwards.
+  const toggleGroup = useCallback((id: string) => {
+    setExpanded((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+    setHighlight(id); setFocusNonce((n) => n + 1);
+    window.setTimeout(() => setHighlight((h) => (h === id ? null : h)), 2200);
+  }, []);
 
   const nodeById = (id: string) => data?.diagram.nodes.find((n) => n.id === id);
   const actionsFor = (id: string): NodeAction[] => {
     if (!data) return [];
     const g = data.diagram.groups.find((x) => x.id === id);
-    if (g) return [{ label: expanded.has(id) ? 'Collapse group' : 'Expand group', run: () => toggleGroup(id) }];
+    if (g) return [{ label: expanded.has(id) ? 'Collapse bundle' : 'Expand bundle', run: () => toggleGroup(id) }];
     const n = nodeById(id);
     if (!n) return [];
     const details: NodeAction = { label: 'Details', run: () => setSelected(id) };
@@ -155,44 +160,52 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
     const n = nodeById(id);
     if (!n) return;
     if (n.drill && n.drill !== diagramId) onNavigate(n.drill);
+    else if (n.type === 'component' || n.type === 'custom') selectNode(id);     // nothing deeper (e.g. a single file): show what it contains
     else if (n.path) setSource({ path: n.path, start: n.meta?.line, end: n.meta?.endLine });
   };
 
   const d = data?.diagram;
+  const kinds = useMemo(() => Object.fromEntries((d?.nodes ?? []).map((n) => [n.id, { type: n.type, tags: n.tags ?? [] }])), [d]);
+  const groupInfo = useMemo(() => Object.fromEntries((d?.groups ?? []).map((g) => [g.id, { label: g.label, count: g.members.length, open: expanded.has(g.id) || g.collapsed === false }])), [d, expanded]);
+  // a single click shows the node's details (unless an edit session wants the Edit tab to stay up)
+  const selectNode = (id: string | null) => { setSelected(id); if (id && !edit.session) setTabReq({ tab: 'details', nonce: Date.now() }); };
   const unit = d?.kind === 'uml' ? 'classes' : d?.kind === 'flowchart' ? 'steps' : d?.kind === 'callgraph' ? 'functions' : d?.kind === 'filemap' || d?.kind === 'filelist' ? 'files' : 'components';
 
   return (
     <div className="repo-view">
       <header className="repo-header">
-        <button className="btn" onClick={onHome}>← Back</button>
-        <div className="repo-title">
-          <div className="muted small">{owner}/{repo}{data?.meta && <span className="branch"> ⎇ {data.meta.branch}{data.meta.commit !== 'local' ? ` @ ${data.meta.commit.slice(0, 7)}` : ''}</span>}</div>
-          <h2>{d ? d.title : 'Loading…'}{d && <span className="chip kind">{d.kind === 'overview' ? 'System overview' : d.kind}</span>}</h2>
-        </div>
-        <button className="btn" onClick={() => { setResetCount((c) => c + 1); setExpanded(new Set()); setSelected(null); setHighlight(null); }}>Reset view</button>
+        <button className="icon-btn" title="Back to repositories" aria-label="Back" onClick={onHome}>‹</button>
+        <h2>{d ? d.title : 'Loading…'}</h2>
       </header>
-      <div className="crumbs">
-        {data?.breadcrumb.map((c, i, arr) => (
-          <span key={c.id}>
-            {i === arr.length - 1 ? <strong>{c.label}</strong> : <button className="crumb" onClick={() => onNavigate(c.id)}>{c.label}</button>}
-            {i < arr.length - 1 && <span className="sep"> › </span>}
-          </span>
-        ))}
+      <div className="crumbs-bar">
+        <nav className="crumbs">
+          <span className="crumb-repo" title={data?.meta ? `${owner}/${repo} · ${data.meta.branch}${data.meta.commit !== 'local' ? ` @ ${data.meta.commit.slice(0, 7)}` : ''}` : `${owner}/${repo}`}>{repo}</span>
+          {data?.breadcrumb.map((c, i, arr) => (
+            <span key={c.id}>
+              <span className="sep"> › </span>
+              {i === arr.length - 1 ? <strong>{c.label}</strong> : <button className="crumb" onClick={() => onNavigate(c.id)}>{c.label}</button>}
+            </span>
+          ))}
+        </nav>
+        <RepoTools owner={owner} repo={repo} diagramId={diagramId} view={view} selected={selected} data={data} svg={svg} dark={dark}
+                   edit={edit} setView={setView} onStart={startEdit} onManage={() => setManage(true)}
+                   onReset={() => { setResetCount((c) => c + 1); setExpanded(new Set()); setSelected(null); setHighlight(null); }}
+                   onRefresh={() => { edit.reload().catch(() => {}); annotations.reload(); onAnnotationsChanged(); onModelChanged(); }} />
       </div>
       <EditToolbar edit={edit} view={view} setView={setView} editable={editable} amendName={amendName} setAmendName={setAmendName}
-                   onStart={startEdit} onSave={saveDraft} onDiscard={discardDraft} onManage={() => setManage(true)} saving={saving} error={editErr}
-                   onAddNode={() => { setSelected(null); setTabReq({ tab: 'edit', nonce: Date.now() }); }}
-                   tools={<RepoTools owner={owner} repo={repo} diagramId={diagramId} view={view} selected={selected} data={data} svg={svg} dark={dark}
-                                     onRefresh={() => { edit.reload().catch(() => {}); annotations.reload(); onAnnotationsChanged(); onModelChanged(); }} />} />
+                   onSave={saveDraft} onDiscard={discardDraft} saving={saving}
+                   onAddNode={() => { setSelected(null); setTabReq({ tab: 'edit', nonce: Date.now() }); }} />
+      {editErr && <div className="warn-banner small">{editErr}</div>}
       {data?.overlay?.skipped?.length ? <div className="warn-banner small">{data.overlay.skipped.length} saved edit{data.overlay.skipped.length > 1 ? 's' : ''} no longer apply to this diagram (their target changed or is gone).</div> : null}
-      {view !== 'current' && <div className="view-banner small">{view.startsWith('diff:') ? 'Diff view: green = added by the plan, amber = changed, red = removed.' : 'Showing a plan. Dashed or coloured elements are planned changes.'}</div>}
+      {view !== 'current' && <div className="view-banner small">{view.startsWith('diff:') ? 'Diff view: green = added by the plan, amber = changed, red = removed.' : 'Showing a plan. Dashed or coloured elements are planned changes.'}{' '}
+        <button className="link-btn plain" onClick={() => setView('current')}>Back to Current</button></div>}
       <div className="workspace">
         <div className="canvas-wrap">
           {error && <div className="error banner">{error}</div>}
           {loading && <div className="loading">Drawing…</div>}
           {data && (
             <Canvas ref={canvas} svg={svg} idMap={data.idMap} selectedId={selected} highlightId={highlight} nodeClasses={data.classes ?? {}} focusNonce={focusNonce}
-                    fitKey={`${diagramId}#${resetCount}`} onSelect={setSelected} onOpen={open} actionsFor={actionsFor}
+                    fitKey={`${diagramId}#${resetCount}`} onSelect={selectNode} onOpen={open} actionsFor={actionsFor} kinds={kinds} groupInfo={groupInfo}
                     badges={badges} marks={marks} diagramComment={diagramComment}
                     onBadge={(id) => openComments(id)} onDiagramComment={() => openComments(null)} />
           )}

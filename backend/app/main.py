@@ -215,12 +215,18 @@ def _diagram_response(owner: str, repo: str, diagram_id: str, exp: set[str], cei
     comp = v.components.get(base["compId"]) if base["compId"] else None
     id_map = {mermaid_id(n["id"]): n["id"] for n in d["nodes"]}
     id_map.update({mermaid_id(g["id"]): g["id"] for g in d.get("groups", [])})
+    if d["kind"] == "uml":    # expanded UML bundles are namespaces, titled by their (readable) name
+        id_map.update({name: gid for gid, name in mermaid.uml_namespaces(d).items()})
     classes = {}
     for n in d["nodes"]:
         c = [k for k, on in (("edge", n.get("edgeCase")), ("unresolved", n.get("unresolved")), ("focus", n.get("focus"))) if on]
         c += overlays.node_classes(n)
+        if n["type"] == "class" and not n.get("attrs") and not n.get("methods"):
+            c.append("empty")          # the canvas hides the two empty compartments of a member-less class box
         if c:
             classes[n["id"]] = c
+    for g in d.get("groups", []):
+        classes[g["id"]] = classes.get(g["id"], []) + ["group"]
     return {"diagram": d, "idMap": id_map, "classes": classes, "mermaid": mermaid.to_mermaid(d, exp, styled=True),
             "exportMermaid": mermaid.to_mermaid(d, exp), "breadcrumb": _breadcrumb(v, diagram_id),
             "component": comp, "siblings": comp["diagrams"] if comp else {}, "meta": meta, "view": view,
@@ -532,21 +538,17 @@ def remove_orphan(owner: str, repo: str, body: OrphanRemoveBody):
     cur = _orphans(owner, repo)
     if body.kind == "op":
         rows = [r for r in cur["ops"] if r["kind"] == body.ownerKind and r["ownerId"] == body.ownerId and r["index"] == body.index]
-        if not rows:
-            raise HTTPException(404, "That operation is not orphaned")
-        _remove_orphan_ops(owner, repo, rows)
+        _remove_orphan_ops(owner, repo, rows)     # nothing to do when it is already gone or applies again
     elif body.kind == "comment":
-        if not any(t["id"] == body.id for t in cur["comments"]):
-            raise HTTPException(404, "That thread is not orphaned")
-        data = storage.load_comments(owner, repo)
-        data["threads"].pop(body.id, None)
-        storage.save_comments(owner, repo, data)
+        if any(t["id"] == body.id for t in cur["comments"]):
+            data = storage.load_comments(owner, repo)
+            data["threads"].pop(body.id, None)
+            storage.save_comments(owner, repo, data)
     elif body.kind in ("note", "tag"):
-        if not any(r["id"] == body.id for r in cur["notes" if body.kind == "note" else "tags"]):
-            raise HTTPException(404, "That element is not orphaned")
-        notes = storage.load_notes(owner, repo)
-        (notes["notes"] if body.kind == "note" else notes["tags"]).pop(body.id, None)
-        storage.save_notes(owner, repo, notes)
+        if any(r["id"] == body.id for r in cur["notes" if body.kind == "note" else "tags"]):
+            notes = storage.load_notes(owner, repo)
+            (notes["notes"] if body.kind == "note" else notes["tags"]).pop(body.id, None)
+            storage.save_notes(owner, repo, notes)
     else:
         raise HTTPException(400, "kind must be op, comment, note or tag")
     return _orphans(owner, repo)

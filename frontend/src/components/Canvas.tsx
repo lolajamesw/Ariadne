@@ -1,4 +1,5 @@
 import type { Badge, Mark } from '../types';
+import { ICON_PATHS, iconFor } from './icons';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 
 type T = { x: number; y: number; k: number };
@@ -21,6 +22,8 @@ type Props = {
   diagramComment: Badge | null;           // the small detached node for diagram-level comments (null = no thread yet)
   onBadge: (id: string) => void;          // click a badge: open that node's comments
   onDiagramComment: () => void;
+  kinds: Record<string, { type: string; tags: string[] }>;   // node type and role tags by stable id (drives the icons)
+  groupInfo: Record<string, { label: string; count: number; open: boolean }>;   // bundles: collapsed (a node) or expanded (a frame)
 };
 
 const MIN_K = 0.1, MAX_K = 4;
@@ -35,7 +38,7 @@ function mk(tag: string, attrs: Record<string, string | number>, text?: string):
 }
 
 const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
-  const { svg, idMap, selectedId, highlightId, nodeClasses, focusNonce, fitKey, onSelect, onOpen, actionsFor, badges, marks, diagramComment, onBadge, onDiagramComment } = props;
+  const { svg, idMap, selectedId, highlightId, nodeClasses, focusNonce, fitKey, onSelect, onOpen, actionsFor, badges, marks, diagramComment, onBadge, onDiagramComment, kinds, groupInfo } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [t, setT] = useState<T>({ x: 0, y: 0, k: 1 });
@@ -81,7 +84,10 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
     el.setAttribute('height', String(h));
     el.style.maxWidth = 'none';
     setSize({ w, h });
-    setMiniSvg(host.innerHTML.replace(/ id="/g, ' data-mid="'));   // avoid duplicate DOM ids (arrowheads are lost in the thumbnail)
+    // The thumbnail is a second copy of the SVG: give it its own id prefix so its <style>, markers and gradients keep working
+    // without clashing with the live canvas (stripping ids made the nodes black and the arrowheads vanish).
+    const rootId = el.getAttribute('id');
+    setMiniSvg(rootId ? host.innerHTML.split(rootId).join('mm-' + rootId) : host.innerHTML);
     const prev = prevInj.current;
     if (prev && prev.svg === svg && prev.strip !== strip) {         // same diagram, strip appeared/vanished: keep the graph still
       setT((p) => ({ ...p, y: p.y + (strip ? -STRIP : STRIP) * p.k }));
@@ -152,7 +158,7 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
       const sid = stableIdOf(n);
       n.classList.toggle('ar-selected', !!sid && sid === selectedId);
       n.classList.toggle('ar-highlight', !!sid && sid === highlightId);
-      for (const c of ['edge', 'unresolved', 'focus', 'plan-added', 'plan-changed', 'diff-added', 'diff-removed', 'diff-changed', 'custom']) n.classList.toggle('ar-' + c, !!sid && !!nodeClasses[sid]?.includes(c));
+      for (const c of ['edge', 'unresolved', 'focus', 'plan-added', 'plan-changed', 'diff-added', 'diff-removed', 'diff-changed', 'custom', 'group', 'empty']) n.classList.toggle('ar-' + c, !!sid && !!nodeClasses[sid]?.includes(c));
     });
   }, [svg, selectedId, highlightId, nodeClasses, stableIdOf]);
 
@@ -166,14 +172,42 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
     host.querySelectorAll(NODE_SEL).forEach((n) => {
       const sid = stableIdOf(n);
       const b = sid ? badges[sid] : undefined, m = sid ? marks[sid] : undefined;
-      if (!sid || (!b && !m)) return;
+      if (!sid) return;
       let bb: DOMRect;
       try { bb = (n as unknown as SVGGraphicsElement).getBBox(); } catch { return; }
+      const grp = groupInfo[sid], kind = kinds[sid];
+      if (grp && !grp.open) {        // a collapsed bundle is drawn as a stack: two offset cards behind the node
+        const stack = mk('g', { class: 'ar-overlay ar-stack' });
+        for (const off of [10, 5]) stack.appendChild(mk('rect', { x: bb.x + off, y: bb.y + off, width: bb.width, height: bb.height, rx: 10 }));
+        n.insertBefore(stack, n.firstChild);
+      }
       const g = mk('g', { class: 'ar-overlay' });
       n.appendChild(g);   // attach first: text width can only be measured once the element is in the DOM
+      const icon = (key: string, title: string, cx: number, cy: number, r = 11) => {
+        const ic = mk('g', { class: 'ar-icon', transform: `translate(${cx},${cy})` });
+        ic.appendChild(mk('title', {}, title));
+        ic.appendChild(mk('circle', { r }));
+        const inner = mk('g', { transform: `translate(${-8 * r / 13.5},${-8 * r / 13.5}) scale(${r / 13.5})` });
+        if (key === 'function') inner.appendChild(mk('text', { x: 8, y: 9 }, 'ƒ'));
+        else inner.appendChild(mk('path', { d: ICON_PATHS[key] ?? ICON_PATHS.component }));
+        ic.appendChild(inner);
+        g.appendChild(ic);
+      };
+      if (grp) {
+        const tip = `Bundle of ${grp.count} items, grouped to keep this diagram readable. ${grp.open ? 'Collapse it from the node menu or the inspector.' : 'Expand it to see what is inside.'}`;
+        if (grp.open) {   // the expanded frame gets a header: stack icon plus a readable title (the native title is hidden in CSS)
+          icon('group', tip, bb.x + 16, bb.y + 16, 10);
+          const title = mk('text', { class: 'ar-frame-title', x: bb.x + 32, y: bb.y + 16.5 }, `${grp.label}`);
+          title.appendChild(mk('title', {}, tip));
+          g.appendChild(title);
+        } else icon('group', tip, bb.x + 2, bb.y + 2);
+      } else if (kind) {
+        const ic = iconFor(kind.type, kind.tags);
+        icon(ic.key, ic.label, bb.x + 2, bb.y + 2);
+      }
       if (b && (b.open || b.resolved)) {
-        const kind = b.open ? (b.own ? 'own' : 'sub') : 'done';
-        const c = mk('g', { class: `ar-badge ar-badge-${kind}`, transform: `translate(${bb.x + bb.width},${bb.y})` });
+        const bk = b.open ? (b.own ? 'own' : 'sub') : 'done';
+        const c = mk('g', { class: `ar-badge ar-badge-${bk}`, transform: `translate(${bb.x + bb.width},${bb.y})` });
         c.appendChild(mk('title', {}, b.open ? `${b.open} open comment thread${b.open > 1 ? 's' : ''}${b.own ? '' : ' (in this element or below it)'}` : `${b.resolved} resolved thread${b.resolved > 1 ? 's' : ''}`));
         c.appendChild(mk('circle', { r: 10 }));
         c.appendChild(mk('text', { y: 0.5 }, label(b)));
@@ -204,7 +238,7 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
       g.appendChild(mk('title', {}, 'Comments on this whole diagram'));
       root.appendChild(g);
     }
-  }, [svg, domVersion, badges, marks, diagramComment, stableIdOf]);
+  }, [svg, domVersion, badges, marks, diagramComment, kinds, groupInfo, stableIdOf]);
 
   // ---- center on highlighted node ----
   useEffect(() => {
@@ -221,14 +255,17 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
   // ---- pointer: drag to pan, click to select, double-click to open ----
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
+    // No pointer capture yet: capturing on press would retarget click and double-click away from the node under the cursor.
     drag.current = { sx: e.clientX, sy: e.clientY, ox: tRef.current.x, oy: tRef.current.y, moved: false };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
   const onPointerMove = (e: React.PointerEvent) => {
     const d = drag.current;
     if (!d) return;
     const dx = e.clientX - d.sx, dy = e.clientY - d.sy;
-    if (!d.moved && Math.hypot(dx, dy) > 4) { d.moved = true; setHover(null); }
+    if (!d.moved && Math.hypot(dx, dy) > 4) {
+      d.moved = true; setHover(null);
+      try { wrapRef.current?.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
+    }
     if (d.moved) setT((p) => ({ ...p, x: d.ox + dx, y: d.oy + dy }));
   };
   const onPointerUp = () => { window.setTimeout(() => { drag.current = null; }, 0); };
@@ -250,16 +287,19 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
   // ---- hover action bar (Details / Dive in) ----
   const scheduleHide = () => {
     window.clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => setHover(null), 250);
+    hideTimer.current = window.setTimeout(() => setHover(null), 450);
   };
   const onMouseOver = (e: React.MouseEvent) => {
     if (drag.current?.moved) return;
+    // moving over the action bar itself must never start the hide timer (mouseover bubbles up from its buttons)
+    if ((e.target as Element).closest('.hover-actions')) { window.clearTimeout(hideTimer.current); return; }
     const node = (e.target as Element).closest(NODE_SEL);
     const id = node ? stableIdOf(node) : null;
     if (!node || !id || actionsFor(id).length === 0) { scheduleHide(); return; }
     window.clearTimeout(hideTimer.current);
     const nr = node.getBoundingClientRect(), wr = wrapRef.current!.getBoundingClientRect();
-    setHover({ id, left: Math.max(4, nr.right - wr.left - 8), top: Math.max(4, nr.top - wr.top - 30) });
+    const above = nr.top - wr.top >= 34;        // the bar touches the node (no gap to cross); below it when there is no room above
+    setHover({ id, left: Math.max(120, nr.right - wr.left), top: above ? nr.top - wr.top - 30 : nr.bottom - wr.top + 2 });
   };
 
   // ---- minimap ----

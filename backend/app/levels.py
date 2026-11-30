@@ -16,6 +16,7 @@ OVERVIEW_ID = "L0"
 ROOT_ID = "comp:@root"
 TESTS_ID = "comp:@tests"
 MAX_LISTED_OTHER_FILES = 400
+MIN_UML_CLASSES = 2     # fewer classes than this: a file map is the better picture (and one node alone is not drawn at all)
 
 
 # ---------------------------------------------------------------- helpers
@@ -67,12 +68,13 @@ class Views:
         self.diagrams: dict[str, dict] = {}
         self.parents: dict[str, Optional[str]] = {}   # element id -> parent element id (roll-up chain)
         self.locate: dict[str, str] = {}               # element id -> deepest diagram id where it is a node
+        self.rep: dict[str, str] = {}                  # element id -> the node that stands for it there (when it is absorbed, e.g. a lone file)
         self.ceiling = config.DEFAULT_NODE_CEILING
         self._callers = None                           # built lazily by flows.callers_index
 
     def as_dict(self):
         return {"components": self.components, "diagrams": self.diagrams, "parents": self.parents,
-                "locate": self.locate, "ceiling": self.ceiling}
+                "locate": self.locate, "rep": self.rep, "ceiling": self.ceiling}
 
 
 # ---------------------------------------------------------------- main entry
@@ -197,6 +199,14 @@ def _build_component(model, v: Views, cid: str, label: str, paths: list[str], ba
     files, classes = model["files"], model["classes"]
     py = [p for p in paths if files[ids.file_id(p)]["kind"] == "python"]
     other = [p for p in paths if files[ids.file_id(p)]["kind"] != "python"]
+    # A component whose only content is one child directory *is* that directory (like an editor's compact folders): a
+    # diagram with a single node is never drawn, so `a` -> `b` -> `c` becomes one component labelled a/b/c.
+    while cid not in (ROOT_ID, TESTS_ID) and py:
+        kids, direct_py = _immediate(py, base)
+        if len(kids) != 1 or direct_py:
+            break
+        base = posixpath.join(base, kids[0]) if base else kids[0]
+        label = f"{label}/{kids[0]}"
     ext_imports = {e for p in py for e in files[ids.file_id(p)].get("external", [])}
     comp = {
         "id": cid, "label": label, "path": base, "parent": parent_comp, "children": [],
@@ -217,9 +227,15 @@ def _build_component(model, v: Views, cid: str, label: str, paths: list[str], ba
                            "compId": cid, "parent": parent_diagram, "crumb": label, "direction": "TD",
                            "nodes": nodes, "edges": [], "groups": [],
                            "meta": {"notAnalyzed": True, "omitted": max(0, len(other) - len(shown))}}
+        comp["leafFiles"] = [n["id"] for n in nodes]
+        if len(nodes) <= 1:      # a single node: absorbed into the parent, nothing to open
+            del v.diagrams[did]
+            for n in nodes:
+                v.locate[n["id"]] = parent_diagram
+                v.rep[n["id"]] = cid
+            return
         comp["diagrams"]["filemap"] = did
         comp["defaultDiagram"] = did
-        comp["leafFiles"] = [n["id"] for n in nodes]
         for n in nodes:
             v.locate[n["id"]] = did
         return
@@ -271,12 +287,94 @@ def _build_component(model, v: Views, cid: str, label: str, paths: list[str], ba
         v.parents[n["id"]] = cid
 
 
+def _uses_edges(model: dict, cset: set[str]) -> list[dict]:
+    """Class A -> class B when a method of A calls (or constructs) something that belongs to B."""
+    funcs, seen, out = model["functions"], set(), []
+    for c in sorted(cset):
+        for m in model["classes"][c]["methods"]:
+            for call in funcs[m].get("calls", []):
+                b = call.get("targetClass")
+                if not b and call.get("resolved") in funcs:
+                    b = funcs[call["resolved"]].get("class")
+                if b and b in cset and b != c and (c, b) not in seen:
+                    seen.add((c, b))
+                    out.append(_edge(c, b, "uses"))
+    return out
+
+
+def _uml_groups(cnodes: list[dict], ceiling: int, cid: str) -> list[dict]:
+    """Bundle classes only as far as needed to stay at or under the ceiling, and never one class on its own:
+    files holding several classes become a bundle first (largest first), then the remaining singles are bundled by name."""
+    by_file: dict[str, list[str]] = defaultdict(list)
+    for n in cnodes:
+        by_file[n["path"]].append(n["id"])
+    visible = len(cnodes)
+    parts: list[tuple[str, list[str]]] = []
+    for path, members in sorted(by_file.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        if visible <= ceiling or len(members) < 2:
+            continue
+        parts.append((posixpath.basename(path), members))
+        visible -= len(members) - 1
+    bundled = {m for _, ms in parts for m in ms}
+    names = {n["id"]: n["label"] for n in cnodes}
+    singles = [(c, names[c]) for c in sorted(names) if c not in bundled]
+    if visible > ceiling and len(singles) >= 2:
+        budget = max(2, ceiling - len(parts))
+        parts += [(g, ms) for g, ms in group_items(singles, budget) if len(ms) >= 2]
+    return [{"id": f"grp:uml:{cid}:{i}", "label": f"{label} ({len(ms)})", "members": sorted(ms), "collapsed": True}
+            for i, (label, ms) in enumerate(parts)]
+
+
 def _build_leaf(model, v: Views, comp: dict, py: list[str], base: str, parent_diagram: str,
                 ceiling: int, no_uml: bool) -> None:
     files, classes = model["files"], model["classes"]
     cid, label = comp["id"], comp["label"]
     fids = {ids.file_id(p) for p in py}
     comp["leafFiles"] = sorted(fids)
+    cls = sorted(c for p in py for c in files[ids.file_id(p)]["classes"])
+    use_uml = len(cls) >= MIN_UML_CLASSES and not no_uml
+
+    def absorb(elements):
+        for e in elements:
+            v.locate[e] = parent_diagram
+            v.rep[e] = cid
+
+    # ---- UML: when there are enough classes this replaces the file map ----
+    if use_uml:
+        cset = set(cls)
+        cnodes = []
+        for c in cls:
+            r = classes[c]
+            cnodes.append({"id": c, "type": "class", "label": r["name"], "file": r["file"], "path": files[r["file"]]["path"],
+                           "attrs": r["attrs"], "methods": [{"id": m, "name": model["functions"][m]["name"],
+                                                             "signature": model["functions"][m]["signature"]} for m in r["methods"]],
+                           "meta": {"line": r["line"], "endLine": r["endLine"]}})
+        cedges = []
+        for c in cls:
+            for b in classes[c].get("baseIds", []):
+                if b in cset:
+                    cedges.append(_edge(b, c, "inherit"))
+            for t in classes[c].get("composes", []):
+                if t in cset:
+                    cedges.append(_edge(c, t, "compose"))
+        have = {(e["source"], e["target"]) for e in cedges} | {(e["target"], e["source"]) for e in cedges}
+        cedges += [e for e in _uses_edges(model, cset) if (e["source"], e["target"]) not in have]
+        cgroups = _uml_groups(cnodes, ceiling, cid) if len(cnodes) > ceiling else []
+        uml_id = f"uml:{cid}"
+        v.diagrams[uml_id] = {"id": uml_id, "kind": "uml", "title": f"{label} · UML", "compId": cid,
+                              "parent": parent_diagram, "crumb": f"{label} (UML)", "direction": "TD",
+                              "nodes": cnodes, "edges": sorted(cedges, key=lambda e: e["id"]), "groups": cgroups, "meta": {}}
+        comp["diagrams"]["uml"] = uml_id
+        comp["defaultDiagram"] = uml_id
+        for n in cnodes:
+            v.locate[n["id"]] = uml_id   # classes are deepest here (methods get flowcharts in a later part)
+        absorb(fids)                      # the files themselves are not drawn: the component node stands for them
+        return
+
+    # ---- a lone file (and at most one class) is a single node: absorbed into the parent, nothing to open ----
+    if len(py) <= 1:
+        absorb(fids | set(cls))
+        return
 
     # ---- file map ----
     nodes = [{"id": ids.file_id(p), "type": "file", "label": _rel(p, base) if base else p, "path": p,
@@ -298,48 +396,10 @@ def _build_leaf(model, v: Views, comp: dict, py: list[str], base: str, parent_di
                          "parent": parent_diagram, "crumb": f"{label} (files)", "direction": "LR",
                          "nodes": nodes, "edges": sorted(edges, key=lambda e: e["id"]), "groups": groups, "meta": {}}
     comp["diagrams"]["filemap"] = fm_id
+    comp["defaultDiagram"] = fm_id
     for n in nodes:
         v.locate[n["id"]] = fm_id
-
-    # ---- UML (components with >= 1 class; never for tests) ----
-    cls = sorted(c for p in py for c in files[ids.file_id(p)]["classes"])
-    if cls and not no_uml:
-        cset = set(cls)
-        cnodes = []
-        for c in cls:
-            r = classes[c]
-            cnodes.append({"id": c, "type": "class", "label": r["name"], "file": r["file"], "path": files[r["file"]]["path"],
-                           "attrs": r["attrs"], "methods": [{"id": m, "name": model["functions"][m]["name"],
-                                                             "signature": model["functions"][m]["signature"]} for m in r["methods"]],
-                           "meta": {"line": r["line"], "endLine": r["endLine"]}})
-        cedges = []
-        for c in cls:
-            for b in classes[c].get("baseIds", []):
-                if b in cset:
-                    cedges.append(_edge(b, c, "inherit"))
-            for t in classes[c].get("composes", []):
-                if t in cset:
-                    cedges.append(_edge(c, t, "compose"))
-        cgroups = []
-        if len(cnodes) > ceiling:
-            by_file = defaultdict(list)
-            for n in cnodes:
-                by_file[n["path"]].append(n["id"])
-            items = [(f"file:{p}", p) for p in sorted(by_file)]
-            if len(items) <= ceiling:
-                parts = [(posixpath.basename(p), by_file[p]) for _, p in items]
-            else:
-                parts = []
-                for glabel, fid_list in group_items(items, ceiling):
-                    parts.append((glabel, [c for fid in fid_list for c in by_file[fid[len("file:"):]]]))
-            for i, (glabel, members) in enumerate(parts):
-                cgroups.append({"id": f"grp:uml:{cid}:{i}", "label": f"{glabel} ({len(members)})",
-                                "members": sorted(members), "collapsed": True})
-        uml_id = f"uml:{cid}"
-        v.diagrams[uml_id] = {"id": uml_id, "kind": "uml", "title": f"{label} · UML", "compId": cid,
-                              "parent": parent_diagram, "crumb": f"{label} (UML)", "direction": "TD",
-                              "nodes": cnodes, "edges": sorted(cedges, key=lambda e: e["id"]), "groups": cgroups, "meta": {}}
-        comp["diagrams"]["uml"] = uml_id
-        for n in cnodes:
-            v.locate[n["id"]] = uml_id   # classes are deepest here (methods get flowcharts in a later part)
-    comp["defaultDiagram"] = comp["diagrams"].get("uml") or fm_id
+    # at most one class here: it lives in its file's node
+    for c in cls:
+        v.locate[c] = fm_id
+        v.rep[c] = classes[c]["file"]
