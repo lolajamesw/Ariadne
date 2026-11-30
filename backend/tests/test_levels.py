@@ -187,16 +187,15 @@ def test_uml_bundles_only_as_needed_and_never_a_single_class():
     assert "namespace big_py {" in text and "n_uml" not in text and "<<group>>" not in mermaid.to_mermaid(uml)
 
 
-def test_unrelated_roots_get_a_grid_layout_hint_only_when_rendering():
+def test_unconnected_nodes_are_reported_for_grid_packing():
     files = {f"mod/m{i}.py": {} for i in range(12)}
     files.update({"zz/a.py": {}, "zz/b.py": {}})
     m = make_model(files); v = build(m, ceiling=50)
     fm = v.diagrams["fm:comp:mod"]
-    plain, styled = mermaid.to_mermaid(fm), mermaid.to_mermaid(fm, styled=True)
-    assert "~~~" not in plain and styled.count("~~~") == 9                 # 12 roots in runs of ceil(sqrt(12)) = 4 -> 3 chains of 3 links
-    assert mermaid.to_mermaid(fm, styled=True) == styled                      # deterministic
+    assert mermaid.isolated_vertices(fm, set()) == sorted(n["id"] for n in fm["nodes"])
+    assert "~~~" not in mermaid.to_mermaid(fm, styled=True)
     small = make_model({**{f"mod/m{i}.py": {} for i in range(3)}, "zz/a.py": {}, "zz/b.py": {}}); vs = build(small)
-    assert "~~~" not in mermaid.to_mermaid(vs.diagrams["fm:comp:mod"], styled=True)
+    assert mermaid.isolated_vertices(vs.diagrams["fm:comp:mod"], set()) == []        # too few to bother
 
 
 if __name__ == "__main__":

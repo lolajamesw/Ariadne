@@ -230,7 +230,7 @@ def _diagram_response(owner: str, repo: str, diagram_id: str, exp: set[str], cei
     return {"diagram": d, "idMap": id_map, "classes": classes, "mermaid": mermaid.to_mermaid(d, exp, styled=True),
             "exportMermaid": mermaid.to_mermaid(d, exp), "breadcrumb": _breadcrumb(v, diagram_id),
             "component": comp, "siblings": comp["diagrams"] if comp else {}, "meta": meta, "view": view,
-            "overlay": d.get("overlay", {})}
+            "overlay": d.get("overlay", {}), "isolated": mermaid.isolated_vertices(d, exp)}
 
 
 @app.get("/api/repos/{owner}/{repo}/diagram/{diagram_id:path}")

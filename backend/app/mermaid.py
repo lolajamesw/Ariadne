@@ -1,7 +1,6 @@
 """Deterministic Mermaid emitter (spec section 6). Same IR in -> byte-identical text out:
 sorted nodes/edges, ids derived from stable ids, no timestamps or random values."""
 from __future__ import annotations
-import math
 import re
 from .ids import mermaid_id
 
@@ -88,26 +87,19 @@ def _node_line(n: dict) -> str:
     return f'{mermaid_id(n["id"])}{open_}"{_q(label)}"{close}'
 
 
-GRID_KINDS = {"overview", "filemap", "filelist", "subcomponents", "callgraph"}
-GRID_MIN = 6
+ISOLATED_MIN = 4
 
 
-def _grid_hints(d: dict, rep: dict[str, str], inside: set[str]) -> list[str]:
-    """Layout hint for rendering only: a diagram with many unrelated roots would be one long row. Chain the roots with invisible
-    links in runs of about sqrt(n), so they fall into a roughly square block. Not part of exported Mermaid."""
-    if d["kind"] not in GRID_KINDS:
+def isolated_vertices(d: dict, expanded: set[str]) -> list[str]:
+    """Visible vertices (nodes, collapsed bundles) with no edge at all. Mermaid's layouts rank nodes by their connections and put
+    unconnected ones in one long row, so the canvas re-packs these into a grid after rendering. Not part of exported Mermaid."""
+    if d["kind"] == "flowchart":
         return []
-    edges = _edges(d, rep)
-    targets = {e["target"] for e in edges}
-    roots = sorted(v for v in set(rep.values()) if v not in targets and v not in inside)
-    if len(roots) < GRID_MIN:
-        return []
-    run = math.ceil(math.sqrt(len(roots)))
-    out = []
-    for i in range(0, len(roots), run):
-        chunk = roots[i:i + run]
-        out += [f"  {mermaid_id(a)} ~~~ {mermaid_id(b)}" for a, b in zip(chunk, chunk[1:])]
-    return out
+    rep = _visible_map(d, expanded)
+    open_members = {m for g in d.get("groups", []) if g["id"] in expanded or not g.get("collapsed", True) for m in g["members"]}
+    touched = {x for e in _edges(d, rep) for x in (e["source"], e["target"])}
+    out = sorted(v for v in set(rep.values()) if v not in touched and v not in open_members)
+    return out if len(out) >= ISOLATED_MIN else []
 
 
 def _flowchart(d: dict, expanded: set[str], layout: bool = False) -> str:
@@ -133,9 +125,11 @@ def _flowchart(d: dict, expanded: set[str], layout: bool = False) -> str:
         a, b = mermaid_id(e["source"]), mermaid_id(e["target"])
         arrow = "-.->" if e["kind"] in DASHED_KINDS else "-->"
         lines.append(f'  {a} {arrow}|{_q(e["label"])}| {b}' if e["label"] else f"  {a} {arrow} {b}")
-    if layout:
-        open_members = {m for g in d.get("groups", []) if g["id"] in expanded or not g.get("collapsed", True) for m in g["members"]}
-        lines += _grid_hints(d, rep, open_members)
+    if layout:   # rendering only: the function a call graph is centred on stands out
+        focus = [mermaid_id(n["id"]) for n in d["nodes"] if n.get("focus")]
+        if focus:
+            lines.append("  classDef focusNode font-size:18px,font-weight:700,stroke-width:3px")
+            lines.append(f"  class {','.join(focus)} focusNode")
     return "\n".join(lines) + "\n"
 
 

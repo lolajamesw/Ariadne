@@ -129,6 +129,7 @@ def parse_python_file(rel_path: str, source: bytes) -> dict:
             "signature": _text(params) if params is not None else "()",
             "async": any(c.type == "async" for c in node.children),
         }
+        frec["stub"], frec["doc"] = _stub_doc(node.child_by_field_name("body"))
         if FLOW_HOOK is not None:
             frec.update(FLOW_HOOK(node, source, {"path": rel_path, "qualname": qual}) or {})
         funcs[f_id] = frec
@@ -146,6 +147,7 @@ def parse_python_file(rel_path: str, source: bytes) -> dict:
                     bases.append(_text(a))
         crec = {"id": c_id, "file": fid, "name": name, "qualname": qual, "bases": bases,
                 "attrs": [], "methods": [], "line": _line(node), "endLine": _end_line(node)}
+        crec["stub"], crec["doc"] = _stub_doc(node.child_by_field_name("body"))
         attrs: dict[str, dict] = {}
         body = node.child_by_field_name("body")
         for stmt in (body.named_children if body is not None else []):
@@ -198,6 +200,29 @@ def is_test_path(path: str) -> bool:
     name = parts[-1]
     return (any(x in ("tests", "test") for x in parts[:-1]) or name.startswith("test_")
             or name.endswith("_test.py") or name == "conftest.py")
+
+
+def _stub_doc(body) -> tuple[bool, str]:
+    """(is a stub, first docstring line). A stub body is nothing but `pass` (comments and a docstring aside)."""
+    if body is None:
+        return False, ""
+    doc, passes, other = "", 0, 0
+    for i, st in enumerate(body.named_children):
+        if st.type == "comment":
+            continue
+        if i == 0 and st.type == "expression_statement" and st.named_children and st.named_children[0].type == "string":
+            try:
+                import ast as _ast
+                text = _ast.literal_eval(_text(st.named_children[0]))
+                doc = " ".join(str(text).strip().split("\n\n")[0].split())[:240] if isinstance(text, str) else ""
+            except Exception:  # noqa: BLE001  (f-strings and odd literals: no description)
+                doc = ""
+            continue
+        if st.type == "pass_statement":
+            passes += 1
+        else:
+            other += 1
+    return (passes > 0 and other == 0), doc
 
 
 RESOLVED_KEYS = ("status", "resolved", "candidates", "targetClass")   # written by calls.resolve_all, not by the parser

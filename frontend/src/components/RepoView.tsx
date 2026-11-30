@@ -33,6 +33,20 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
   const [focusNonce, setFocusNonce] = useState(0);
   const [resetCount, setResetCount] = useState(0);
   const [source, setSource] = useState<Src>(null);
+  // Ctrl/⌘-click or middle-click on any View source button opens the file in its own window instead of the in-app panel
+  const popNext = useRef(false);
+  useEffect(() => {
+    const h = (e: MouseEvent) => { popNext.current = e.ctrlKey || e.metaKey || e.button === 1; };
+    window.addEventListener('click', h, true); window.addEventListener('auxclick', h, true);
+    return () => { window.removeEventListener('click', h, true); window.removeEventListener('auxclick', h, true); };
+  }, []);
+  const popOut = (path: string, start?: number, end?: number) => {
+    const q = new URLSearchParams({ path, ...(start ? { start: String(start) } : {}), ...(end ? { end: String(end) } : {}) });
+    window.open(`${location.pathname}#/source/${enc(owner)}/${enc(repo)}?${q}`, '_blank', 'popup,width=980,height=780');
+  };
+  const showSource = (path: string, start?: number, end?: number) => {
+    if (popNext.current) { popNext.current = false; popOut(path, start, end); } else setSource({ path, start, end });
+  };
   const canvas = useRef<CanvasHandle>(null);
   // Comments, notes and tags. Comments written while a plan is selected belong to that plan (spec section 13, assumption 3).
   const planForComments = view.startsWith('plan:') || view.startsWith('diff:') ? view.split(':')[1] : null;
@@ -161,21 +175,43 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
     if (!n) return;
     if (n.drill && n.drill !== diagramId) onNavigate(n.drill);
     else if (n.type === 'component' || n.type === 'custom') selectNode(id);     // nothing deeper (e.g. a single file): show what it contains
-    else if (n.path) setSource({ path: n.path, start: n.meta?.line, end: n.meta?.endLine });
+    else if (n.path) showSource(n.path, n.meta?.line, n.meta?.endLine);
   };
 
   const d = data?.diagram;
-  const kinds = useMemo(() => Object.fromEntries((d?.nodes ?? []).map((n) => [n.id, { type: n.type, tags: n.tags ?? [] }])), [d]);
+  const kinds = useMemo(() => Object.fromEntries((d?.nodes ?? []).map((n) => [n.id, { type: n.type, tags: n.tags ?? [], role: n.role }])), [d]);
+  // Shift-click builds a multi-selection. In a call graph, anything selected fades the nodes it is not linked to.
+  const [multi, setMulti] = useState<string[]>([]);
+  const toggleMulti = (id: string) => setMulti((m) => { const base = m.length ? m : selected ? [selected] : []; return base.includes(id) ? base.filter((x) => x !== id) : [...base, id]; });
+  const fade = useMemo(() => {
+    const sel = multi.length ? multi : selected ? [selected] : [];
+    if (!d || d.kind !== 'callgraph' || !sel.length) return [] as string[];
+    const keep = new Set(sel);
+    for (const e of d.edges) { if (sel.includes(e.source)) keep.add(e.target); if (sel.includes(e.target)) keep.add(e.source); }
+    return d.nodes.map((n) => n.id).filter((id) => !keep.has(id));
+  }, [d, selected, multi]);
+  const bundleSelected = (title: string) => {
+    if (!d || multi.length < 2) return;
+    if (!edit.session) edit.start('amendment', diagramId);
+    if (view !== 'current' && !(edit.session?.mode === 'plan')) setView('current');
+    edit.push({ op: 'add_group', diagram: d.id, ids: multi, id: 'grp:user:' + Math.random().toString(16).slice(2, 10), label: title } as Op);
+    setMulti([]); setSelected(null);
+  };
   const groupInfo = useMemo(() => Object.fromEntries((d?.groups ?? []).map((g) => [g.id, { label: g.label, count: g.members.length, open: expanded.has(g.id) || g.collapsed === false }])), [d, expanded]);
+  const marksWithStubs = useMemo(() => {
+    const out: Record<string, Mark> = { ...marks };
+    for (const n of d?.nodes ?? []) if (n.stub) out[n.id] = { tags: ['not implemented', ...(marks[n.id]?.tags ?? [])], note: !!marks[n.id]?.note };
+    return out;
+  }, [marks, d]);
   // a single click shows the node's details (unless an edit session wants the Edit tab to stay up)
-  const selectNode = (id: string | null) => { setSelected(id); if (id && !edit.session) setTabReq({ tab: 'details', nonce: Date.now() }); };
+  const selectNode = (id: string | null) => { setMulti([]); setSelected(id); if (id && !edit.session) setTabReq({ tab: 'details', nonce: Date.now() }); };
   const unit = d?.kind === 'uml' ? 'classes' : d?.kind === 'flowchart' ? 'steps' : d?.kind === 'callgraph' ? 'functions' : d?.kind === 'filemap' || d?.kind === 'filelist' ? 'files' : 'components';
 
   return (
     <div className="repo-view">
       <header className="repo-header">
         <button className="icon-btn" title="Back to repositories" aria-label="Back" onClick={onHome}>‹</button>
-        <h2>{d ? d.title : 'Loading…'}</h2>
+        <h2>{d ? d.title.replace(/\s*\([^)]*\)\s*$/, '') : 'Loading…'}</h2>
       </header>
       <div className="crumbs-bar">
         <nav className="crumbs">
@@ -206,7 +242,7 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
           {data && (
             <Canvas ref={canvas} svg={svg} idMap={data.idMap} selectedId={selected} highlightId={highlight} nodeClasses={data.classes ?? {}} focusNonce={focusNonce}
                     fitKey={`${diagramId}#${resetCount}`} onSelect={selectNode} onOpen={open} actionsFor={actionsFor} kinds={kinds} groupInfo={groupInfo}
-                    badges={badges} marks={marks} diagramComment={diagramComment}
+                    badges={badges} marks={marksWithStubs} multi={multi} fade={fade} isolated={data.isolated ?? []} onMulti={toggleMulti} diagramComment={diagramComment}
                     onBadge={(id) => openComments(id)} onDiagramComment={() => openComments(null)} />
           )}
           {d && (
@@ -217,12 +253,12 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
           )}
         </div>
         {data && <Inspector owner={owner} repo={repo} data={data} selectedId={selected} expanded={expanded}
-                            onDive={onNavigate} onSource={(path, start, end) => setSource({ path, start, end })}
+                            onDive={onNavigate} onSource={showSource}
                             onToggleGroup={toggleGroup} onSelect={setSelected}
-                            annotations={annotations} openTab={tabReq} editor={editor} />}
+                            annotations={annotations} openTab={tabReq} editor={editor} multi={multi} onBundle={bundleSelected} />}
       </div>
       {manage && <ChangesModal owner={owner} repo={repo} edit={edit} onClose={() => setManage(false)} onChanged={() => { /* the diagram re-renders through edit.version */ }} />}
-      {source && <SourceModal owner={owner} repo={repo} dark={dark} {...source} onClose={() => setSource(null)} />}
+      {source && <SourceModal owner={owner} repo={repo} dark={dark} {...source} onClose={() => setSource(null)} onPopOut={() => { popOut(source.path, source.start, source.end); setSource(null); }} />}
     </div>
   );
 }

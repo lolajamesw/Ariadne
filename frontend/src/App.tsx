@@ -6,6 +6,7 @@ import Home from './components/Home';
 import RepoView from './components/RepoView';
 import Search from './components/Search';
 import Sidebar from './components/Sidebar';
+import SourceModal from './components/SourceModal';
 
 import { hashFor, parseHashStr, Route } from './routes';
 
@@ -110,6 +111,12 @@ export default function App() {
   const dark = settings.theme === 'dark';
   const current = route ? `${route.owner}/${route.repo}` : null;
 
+  const srcRoute = location.hash.match(/^#\/source\/([^/?]+)\/([^/?]+)\?(.*)$/);   // the pop-out window
+  if (srcRoute) {
+    const q = new URLSearchParams(srcRoute[3]);
+    return <div className="standalone"><SourceModal owner={decodeURIComponent(srcRoute[1])} repo={decodeURIComponent(srcRoute[2])} path={q.get('path') ?? ''}
+      start={q.get('start') ? Number(q.get('start')) : undefined} end={q.get('end') ? Number(q.get('end')) : undefined} dark={settings.theme === 'dark'} onClose={() => window.close()} /></div>;
+  }
   return (
     <div className="app">
       <Sidebar repos={repos} current={current} onHome={home} onOpen={(r) => go(r.owner, r.repo)}

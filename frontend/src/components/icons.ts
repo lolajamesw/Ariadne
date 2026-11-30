@@ -16,11 +16,15 @@ export const ICON_PATHS: Record<string, string> = {
   docs: 'M4 1.5h5.5L13 5v9.5H4z M9.5 1.5V5H13 M6 8h5 M6 10.5h5',
   cli: 'M2 3h12v10H2z M4.5 6l2 2-2 2 M8 10.5h3',
   backend: 'M2.5 3h11v4h-11z M2.5 9h11v4h-11z M5 5h.01 M5 11h.01',
+  error: 'M8 2 14.5 13.5h-13z M8 6.5v3.5 M8 12h.01',
+  model: 'M2.5 3h11v10h-11z M2.5 6.5h11 M6.5 6.5V13',
+  ui: 'M2.5 2.5h11v7.5h-11z M5 13.5h6 M8 10v3.5',
   shared: 'M6 2h4v3a1.5 1.5 0 1 1 0 3v1h3.5v4h-11V9H6V8a1.5 1.5 0 1 1 0-3z',
 };
 export const ROLE_ORDER = ['api', 'db', 'auth', 'frontend', 'infra', 'tests', 'docs', 'cli', 'backend', 'shared'];
 
-export function iconFor(type: string, tags: string[] = []): { key: string; label: string } {
+export function iconFor(type: string, tags: string[] = [], role?: string | null): { key: string; label: string } {
+  if (type === 'class' && role) return { key: role, label: { error: 'Error definition', model: 'Data model', ui: 'UI component' }[role] ?? 'Class' };
   if (type === 'component') {
     const role = ROLE_ORDER.find((r) => tags.includes(r));
     return role ? { key: role, label: `Component (${role})` } : { key: 'component', label: 'Component' };

@@ -135,12 +135,13 @@ class _Flow:
             self.connect(cur, L)
             ctx = {"node": L, "breaks": []}
             self.loops.append(ctx)
-            body = self.run(s["body"], [(L, "each" if s["kind"] == "for" else "true")], edge, True)
+            # A `for` body needs no "each" label and the fall-through back to the loop head is implied, so only an explicit
+            # `continue` draws a line back. `while` uses yes / no like any other condition.
+            is_for = s["kind"] == "for"
+            self.run(s["body"], [(L, "" if is_for else "yes")], edge, True)
             self.loops.pop()
-            for e in body:
-                if e[0] != L:
-                    self.connect([(e[0], e[1] or "next")], L)
-            done = self.run(s["else"], [(L, "done")], edge, after) if s["else"] else [(L, "done")]
+            exit_label = "done" if is_for else "no"
+            done = self.run(s["else"], [(L, exit_label)], edge, after) if s["else"] else [(L, exit_label)]
             return done + ctx["breaks"]
         if t == "try":
             handlers = s["handlers"]
@@ -264,10 +265,16 @@ def callgraph(model: dict, v, fid: str, ceiling: int) -> dict:
         fx = funcs[x]
         nodes.append({"id": x, "type": "function", "label": fx["qualname"], "path": model["files"][fx["file"]]["path"],
                       "drill": f"flow:{x}", "focus": x == fid, "meta": {"line": fx["line"], "endLine": fx["endLine"]}})
-        for y, dashed in callees(x):
-            if y in chosen:
-                eid = f"{x}->{y}:call"
-                edges[eid] = {"id": eid, "source": x, "target": y, "kind": "call_unresolved" if dashed else "call", "label": ""}
+        outs = [(y, dashed) for y, dashed in callees(x) if y in chosen]
+        first_line: dict[str, int] = {}
+        for c in funcs[x].get("calls", []):          # when each callee is first called, so a busy node can say in what order
+            for tgt, _ in call_targets(c):
+                first_line[tgt] = min(first_line.get(tgt, 10 ** 9), c.get("line", 0))
+        rank = {y: i + 1 for i, y in enumerate(sorted((y for y, _ in outs), key=lambda y: (first_line.get(y, 10 ** 9), y)))}
+        for y, dashed in outs:
+            eid = f"{x}->{y}:call"
+            edges[eid] = {"id": eid, "source": x, "target": y, "kind": "call_unresolved" if dashed else "call",
+                          "label": str(rank[y]) if len(outs) >= 2 else ""}
     return {"nodes": nodes, "edges": sorted(edges.values(), key=lambda e: e["id"]), "hops": hops_used, "omitted": omitted}
 
 

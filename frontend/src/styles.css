@@ -238,3 +238,6 @@ select { background: var(--panel); border: 1px solid var(--border); border-radiu
 .canvas-content svg g .ar-icon text { fill: var(--accent); font: italic 700 15px Georgia, serif; text-anchor: middle; }
 .canvas-content svg g.node g.ar-stack rect, .canvas-content svg g.cluster g.ar-stack rect { fill: var(--panel-2) !important; stroke: var(--border-strong) !important; stroke-width: 1.5px !important; stroke-dasharray: none !important; }
 .canvas-content svg .ar-frame-title { fill: var(--accent); font: 700 12px system-ui, sans-serif; dominant-baseline: central; cursor: help; }
+.standalone .modal-backdrop { position: static; background: none; min-height: 100vh; } .standalone .modal { max-width: none; width: 100%; min-height: 100vh; border-radius: 0; }
+.canvas-content svg g.ar-faded { opacity: .22; transition: opacity .15s; }
+.canvas-content svg g.ar-selected rect { stroke: var(--accent) !important; stroke-width: 3px !important; }

@@ -3,9 +3,9 @@ import { Highlight, themes } from 'prism-react-renderer';
 import { api, enc } from '../api';
 import type { SourceResponse } from '../types';
 
-type Props = { owner: string; repo: string; path: string; start?: number; end?: number; dark: boolean; onClose: () => void };
+type Props = { owner: string; repo: string; path: string; start?: number; end?: number; dark: boolean; onClose: () => void; onPopOut?: () => void };
 
-export default function SourceModal({ owner, repo, path, start, end, dark, onClose }: Props) {
+export default function SourceModal({ owner, repo, path, start, end, dark, onClose, onPopOut }: Props) {
   const [src, setSrc] = useState<SourceResponse | null>(null);
   const [err, setErr] = useState('');
   const hit = useRef<HTMLDivElement>(null);
@@ -35,6 +35,7 @@ export default function SourceModal({ owner, repo, path, start, end, dark, onClo
           <div><div className="muted small">Source file · read-only</div><strong>{path}</strong></div>
           <div className="row">
             {src?.githubUrl && <a className="btn" href={src.githubUrl} target="_blank" rel="noreferrer">Open on GitHub</a>}
+            {onPopOut && <button className="btn" title="Open in its own window (Ctrl-click or middle-click any View source button does this directly)" onClick={onPopOut}>↗ Pop out</button>}
             <button className="btn" onClick={onClose}>Close</button>
           </div>
         </div>
@@ -58,7 +59,7 @@ export default function SourceModal({ owner, repo, path, start, end, dark, onClo
             )}
           </Highlight>
         )}
-        {src && <div className="modal-foot muted small">Commit {src.commit.slice(0, 7)}</div>}
+        {src && <div className="modal-foot muted small">{src.commit === 'local' ? 'Local folder (read from disk, not a git commit)' : `Commit ${src.commit.slice(0, 7)}`}</div>}
       </div>
     </div>
   );

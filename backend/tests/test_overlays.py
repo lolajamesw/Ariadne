@@ -96,6 +96,19 @@ def test_resolve_and_mark():
     assert r3["edges"][0]["kind"] == "call"
 
 
+def test_user_bundles():
+    d = l0()
+    r = O.apply_ops(d, [op("add_group", ids=["comp:api", "comp:db"], id="grp:user:1", label="Edge tiers")])
+    g = next(x for x in r["groups"] if x["id"] == "grp:user:1")
+    assert g["label"] == "Edge tiers (2)" and g["collapsed"] and sorted(g["members"]) == ["comp:api", "comp:db"]
+    r2 = O.apply_ops(r, [op("add_group", ids=["comp:db", "comp:services"], id="grp:user:2", label="Other")])
+    assert [x["id"] for x in r2["groups"]] == ["grp:user:2"]          # a node belongs to one bundle; the emptied one disappears
+    r3 = O.apply_ops(r, [op("remove_group", id="grp:user:1")])
+    assert not r3["groups"]
+    try: O.validate_ops([{"op": "add_group", "diagram": "L0", "ids": ["a"], "id": "g", "label": "G"}]); assert False
+    except O.OverlayError: pass
+
+
 def test_stale_ops_are_skipped_not_fatal():
     d = l0()
     r = O.apply_ops(d, [op("remove_node", id="comp:gone"), op("add_link", source="comp:api", target="comp:gone"), op("edit_node", id="comp:db", label="DB")])

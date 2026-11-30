@@ -15,6 +15,7 @@ export type DNode = {
   shape?: string; edgeCase?: boolean; edgeReason?: string; unresolved?: boolean; status?: string;
   focus?: boolean; candidates?: string[];
   // edit-mode overlays (amendments / plans)
+  role?: 'error' | 'model' | 'ui' | null; stub?: boolean;
   custom?: boolean; description?: string; edited?: boolean; merged?: boolean; members?: { id: string; label: string }[];
   splitFrom?: string; splitFromLabel?: string; resolvedTo?: string; planStatus?: 'added' | 'changed'; diff?: 'added' | 'removed' | 'changed';
 };
@@ -33,7 +34,7 @@ export type DiagramResponse = {
   diagram: Diagram; idMap: Record<string, string>; classes: Record<string, string[]>; mermaid: string;
   breadcrumb: { id: string; label: string }[]; component: Component | null;
   siblings: Record<string, string>; meta: RepoMeta;
-  view: string; exportMermaid: string;
+  view: string; exportMermaid: string; isolated?: string[];
   overlay: { skipped?: { op: string; id: unknown; why: string }[]; diff?: Record<string, number> };
 };
 export type ComponentDetail = Component & {

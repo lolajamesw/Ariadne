@@ -97,3 +97,15 @@ Production-style: `cd frontend && npm run build`; the backend then serves `front
 * **Level rules changed on request** (this replaces the earlier "every component gets a file map"): a component with at least 2 classes gets a UML diagram *instead of* a file map; otherwise a file map. No diagram is ever drawn for a single node: chains of single-child folders are compacted into one component (`a/b/c`), and a lone file (or file + one class) is absorbed into its component node, whose details list its functions and flowcharts. UML now has "uses" edges (class A's methods call or construct class B). UML bundles are made only as far as needed, a single class is never bundled alone, and bundle names are readable. Collapsed bundles and member-less classes no longer show empty compartments.
 * **Layout:** diagrams with many unrelated roots get invisible layout links when rendered (about a square block instead of one long row); exports do not contain them. UML diagrams have no such hint (Mermaid class diagrams cannot take invisible links), so they rely on the new "uses" edges and bundling.
 * **Orphans:** link existence is now judged by whether both ends still exist; removal is idempotent and errors show in the dialog.
+
+## Fixes round 2
+* Mouse wheel zooms around the cursor (Shift + wheel or sideways scroll pans). Canvas padding stops corner icons being clipped. Flowchart steps have no icons.
+* View source: Ctrl/⌘-click or middle-click any View source button, or the new "Pop out" button next to Close, opens the file in its own window (`#/source/...`).
+* Titles lose parenthetical suffixes; the source footer says "Local folder (read from disk, not a git commit)" for local repos.
+* Flowcharts: no "each" label on `for` loops, `while` uses yes/no, and the implicit line from the end of a loop body back to the loop head is gone (only `continue` draws one). Edge labels are pills with more padding (`themeCSS`).
+* Call graphs: the centre function is larger and bold; nodes with several callees label each edge with the order they are first called; selecting nodes (click, or Shift-click for several) fades everything not directly linked.
+* Unconnected nodes are re-packed into a roughly square grid after rendering (replaces the invisible-link hint, which only affected some diagrams).
+* Classification: classes get role icons for error definitions, data models (pydantic and similar) and UI components; classes and functions whose body is only `pass` are flagged `stub` and shown with a pre-assigned "not implemented" tag; class docstrings become the node description, shown right under View source.
+* Bundles by hand: Shift-click nodes, give a title, Bundle. Saved as an `add_group` edit (amendment or plan), undoable before saving.
+* Not done yet: grouping by matching classification and centring main/init/index, conditional labels on call-graph edges, fading edges (only nodes fade), and rounding the top corners of the bundle node.
+* Tests: `python tests/test_classify.py` added; the stub/docstring extraction is unit-tested with stub nodes, not against real tree-sitter output.

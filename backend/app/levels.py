@@ -223,7 +223,7 @@ def _build_component(model, v: Views, cid: str, label: str, paths: list[str], ba
         shown = other[:MAX_LISTED_OTHER_FILES]
         nodes = [{"id": ids.file_id(p), "type": "file", "label": _rel(p, base), "path": p, "meta": {}} for p in shown]
         did = f"fm:{cid}"
-        v.diagrams[did] = {"id": did, "kind": "filelist", "title": f"{label} · files (not analyzed)",
+        v.diagrams[did] = {"id": did, "kind": "filelist", "title": f"{label} · files",
                            "compId": cid, "parent": parent_diagram, "crumb": label, "direction": "TD",
                            "nodes": nodes, "edges": [], "groups": [],
                            "meta": {"notAnalyzed": True, "omitted": max(0, len(other) - len(shown))}}
@@ -287,6 +287,21 @@ def _build_component(model, v: Views, cid: str, label: str, paths: list[str], ba
         v.parents[n["id"]] = cid
 
 
+UI_BASES = {"QWidget", "QMainWindow", "QDialog", "Frame", "Tk", "Toplevel", "Widget", "Screen", "Component", "View", "Page", "Window", "Dialog", "App", "Static"}
+
+
+def class_role(c: dict) -> str | None:
+    """A coarse classification from the base classes and name: error definition, data model, UI component."""
+    bases = [b.split(".")[-1].split("[")[0] for b in c.get("bases", [])]
+    if any(b in ("Exception", "BaseException", "Warning") or b.endswith(("Error", "Exception")) for b in bases) or c["name"].endswith(("Error", "Exception")):
+        return "error"
+    if any(b in ("BaseModel", "SQLModel", "BaseSettings", "Schema", "TypedDict", "NamedTuple") for b in bases):
+        return "model"
+    if any(b in UI_BASES or b.endswith(("Widget", "Component", "Window", "Dialog", "View", "Page")) for b in bases):
+        return "ui"
+    return None
+
+
 def _uses_edges(model: dict, cset: set[str]) -> list[dict]:
     """Class A -> class B when a method of A calls (or constructs) something that belongs to B."""
     funcs, seen, out = model["functions"], set(), []
@@ -346,7 +361,8 @@ def _build_leaf(model, v: Views, comp: dict, py: list[str], base: str, parent_di
         for c in cls:
             r = classes[c]
             cnodes.append({"id": c, "type": "class", "label": r["name"], "file": r["file"], "path": files[r["file"]]["path"],
-                           "attrs": r["attrs"], "methods": [{"id": m, "name": model["functions"][m]["name"],
+                           "attrs": r["attrs"], "role": class_role(r), "stub": bool(r.get("stub")), "description": r.get("doc") or None,
+                           "methods": [{"id": m, "name": model["functions"][m]["name"],
                                                              "signature": model["functions"][m]["signature"]} for m in r["methods"]],
                            "meta": {"line": r["line"], "endLine": r["endLine"]}})
         cedges = []

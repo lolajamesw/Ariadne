@@ -12,7 +12,7 @@ import copy
 from typing import Optional
 
 OPS = ("add_node", "remove_node", "edit_node", "add_link", "remove_link", "edit_link",
-       "merge_nodes", "split_node", "resolve_call", "mark_path")
+       "merge_nodes", "split_node", "resolve_call", "mark_path", "add_group", "remove_group")
 LINK_KINDS = ("manual", "manual_dashed", "inherit")
 MAX_OPS, MAX_LABEL = 500, 200
 
@@ -83,6 +83,13 @@ def validate_ops(ops) -> list[dict]:
             op.update(id=_s(raw, "id"), parts=clean)
         elif k == "resolve_call":
             op.update(id=_s(raw, "id"), target=_s(raw, "target", False), label=_s(raw, "label", False))
+        elif k == "add_group":
+            ids = raw.get("ids")
+            if not isinstance(ids, list) or len(set(ids)) < 2 or not all(isinstance(i, str) for i in ids):
+                raise OverlayError("A bundle needs at least two different nodes")
+            op.update(ids=list(dict.fromkeys(ids)), id=_s(raw, "id"), label=_s(raw, "label"))
+        elif k == "remove_group":
+            op.update(id=_s(raw, "id"))
         elif k == "mark_path":
             ids = raw.get("ids")
             if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids) or raw.get("as") not in ("edge", "main"):
@@ -269,6 +276,21 @@ def _apply_one(w: _D, op: dict) -> None:
             w.status(e, "changed")
         else:
             _skip(w, op, "call not in this diagram")
+    elif k == "add_group":     # a bundle made by the user: collapsed by default, one bundle per node
+        members = [i for i in op["ids"] if i in w.nodes]
+        if len(members) < 2:
+            return _skip(w, op, "fewer than two of the nodes are in this diagram")
+        if any(g["id"] == op["id"] for g in w.d.get("groups", [])):
+            return _skip(w, op, "id already exists")
+        for g in w.d.get("groups", []):
+            g["members"] = [m for m in g["members"] if m not in members]
+        w.d["groups"] = [g for g in w.d.get("groups", []) if len(g["members"]) >= 2]   # a bundle left with one node dissolves
+        w.d.setdefault("groups", []).append({"id": op["id"], "label": f'{op["label"]} ({len(members)})', "members": sorted(members), "collapsed": True, "custom": True})
+    elif k == "remove_group":
+        before = len(w.d.get("groups", []))
+        w.d["groups"] = [g for g in w.d.get("groups", []) if g["id"] != op["id"]]
+        if len(w.d["groups"]) == before:
+            _skip(w, op, "bundle not in this diagram")
     elif k == "mark_path":
         hit = False
         for i in op["ids"]:

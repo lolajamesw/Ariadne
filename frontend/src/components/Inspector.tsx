@@ -13,9 +13,10 @@ type Props = {
   annotations: AnnotationApi;
   openTab: { tab: 'details' | 'comments' | 'edit'; nonce: number } | null;   // lets a badge click jump to the Comments tab
   editor: Editor | null;   // set while an edit session is running; adds the Edit tab
+  multi: string[]; onBundle: (title: string) => void;   // shift-selected nodes and the action to bundle them under a title
 };
 
-export default function Inspector({ owner, repo, data, selectedId, expanded, onDive, onSource, onToggleGroup, onSelect, annotations, openTab, editor }: Props) {
+export default function Inspector({ owner, repo, data, selectedId, expanded, onDive, onSource, onToggleGroup, onSelect, annotations, openTab, editor, multi, onBundle }: Props) {
   const { diagram: d, meta } = data;
   const node = d.nodes.find((n) => n.id === selectedId) ?? null;
   const group = d.groups.find((g) => g.id === selectedId) ?? null;
@@ -31,7 +32,7 @@ export default function Inspector({ owner, repo, data, selectedId, expanded, onD
     ...d.edges.filter((e) => e.target === node.id).map((e) => ({ edge: e, other: d.nodes.find((n) => n.id === e.source)?.label ?? e.source, outgoing: false })),
   ] : [];
 
-  const details = (
+  const details = multi.length >= 2 ? <MultiPanel d={d} ids={multi} onBundle={onBundle} onSelect={onSelect} /> : (
     <>
       {group ? <GroupPanel d={d} group={group} open={expanded.has(group.id)} onToggle={() => onToggleGroup(group.id)} onSelect={onSelect} />
         : node?.type === 'component' ? <ComponentPanel owner={owner} repo={repo} node={node} onDive={onDive} onSource={onSource} />
@@ -41,7 +42,6 @@ export default function Inspector({ owner, repo, data, selectedId, expanded, onD
         : node?.type === 'function' ? <FunctionPanel node={node} onDive={onDive} onSource={onSource} />
         : node?.type === 'custom' ? <CustomPanel node={node} onSelect={onSelect} />
         : <DiagramPanel data={data} meta={meta} onDive={onDive} onSource={onSource} />}
-      {node && node.type !== 'custom' && node.description && <p className="node-desc">{node.description}</p>}
       {node && node.planStatus && <div className="muted small">This {node.planStatus === 'added' ? 'is new in' : 'is changed by'} the selected plan.</div>}
       {node && node.diff && <div className="muted small">Diff: {node.diff}.</div>}
       {node && <AnnotationBlock key={node.id} api={annotations} elementId={node.id} />}
@@ -85,7 +85,7 @@ function DiagramPanel({ data, meta, onDive, onSource }: { data: DiagramResponse;
           {!!d.meta.omitted && <p className="note">{String(d.meta.omitted)} more related functions are not shown (node ceiling).</p>}
           {d.kind === 'flowchart' && <button className="btn block" onClick={() => onDive(`calls:${fn}`)}>Show call graph</button>}
           {d.kind === 'callgraph' && !reason && <button className="btn block" onClick={() => onDive(`flow:${fn}`)}>Show flowchart</button>}
-          <button className="btn block" onClick={() => onSource(String(d.meta.path), Number(d.meta.line), Number(d.meta.endLine))}>View source</button>
+          <button className="btn block" onClick={() => onSource(String(d.meta.path), Number(d.meta.line), Number(d.meta.endLine))} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); onSource(String(d.meta.path), Number(d.meta.line), Number(d.meta.endLine)); } }}>View source</button>
           {d.kind === 'flowchart' && <p className="muted small">Dashed boxes are calls that could not be resolved to project code. Amber outlines are edge cases (except blocks, raises, guard-clause exits), a heuristic you will be able to correct in edit mode.</p>}
         </>
       )}
@@ -129,7 +129,7 @@ function ComponentPanel({ owner, repo, node, onDive, onSource }: { owner: string
       <h4>Files{detail ? ` (${detail.files.length})` : ''}</h4>
       <div className="list">
         {detail?.fileDetails.map((f) => (
-          <button key={f.id} className="list-row" onClick={() => onSource(f.path)}>
+          <button key={f.id} className="list-row" onClick={() => onSource(f.path)} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); onSource(f.path); } }}>
             <span className="mono">{f.path.replace(node.path ? node.path + '/' : '', '')}</span>
             <span className="muted small">{f.kind === 'python' ? `${f.lines} lines` : 'not analyzed'}</span>
           </button>
@@ -150,7 +150,7 @@ function SoleFile({ owner, repo, fileId, path, onDive, onSource }: { owner: stri
   }, [owner, repo, fileId]);
   return (
     <>
-      <button className="btn block" onClick={() => onSource(path)}>View source</button>
+      <button className="btn block" onClick={() => onSource(path)} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); onSource(path); } }}>View source</button>
       {!!fns?.length && <><h4>Functions and methods ({fns.length})</h4>
         <div className="list">{fns.map((f) => (
           <button key={f.id} className="list-row" disabled={!f.hasFlow} onClick={() => onDive(`flow:${f.id}`)}>
@@ -197,7 +197,8 @@ function FilePanel({ owner, repo, d, node, onSource, onSelect, onDive }: { owner
       <div className="kv"><span>Path</span><span className="mono">{node.path}</span></div>
       {node.meta?.lines != null && <div className="kv"><span>Lines</span><span>{node.meta.lines}</span></div>}
       {node.meta?.classes != null && <div className="kv"><span>Classes / functions</span><span>{node.meta.classes} / {node.meta.functions}</span></div>}
-      <button className="btn primary block" onClick={() => node.path && onSource(node.path)}>View source</button>
+      <button className="btn primary block" onClick={() => node.path && onSource(node.path)} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); node.path && onSource(node.path); } }}>View source</button>
+      {node.description && <p className="node-desc">{node.description}</p>}
       {!!fns?.length && <><h4>Functions and methods ({fns.length})</h4>
         <div className="list">{fns.map((f) => (
           <button key={f.id} className="list-row" disabled={!f.hasFlow} onClick={() => onDive(`flow:${f.id}`)}>
@@ -217,7 +218,8 @@ function ClassPanel({ d, node, onSource, onSelect, onDive }: { d: Props['data'][
       <div className="muted small">Class</div>
       <h3>{node.label}</h3>
       <div className="kv"><span>File</span><span className="mono">{node.path}</span></div>
-      <button className="btn primary block" onClick={() => node.path && onSource(node.path, m.line, m.endLine)}>View source</button>
+      <button className="btn primary block" onClick={() => node.path && onSource(node.path, m.line, m.endLine)} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); node.path && onSource(node.path, m.line, m.endLine); } }}>View source</button>
+      {node.description && <p className="node-desc">{node.description}</p>}
       {!!node.attrs?.length && <><h4>Attributes ({node.attrs.length})</h4>
         <div className="list">{node.attrs.map((a) => <div key={a.name} className="list-row static"><span className="mono">{a.name}</span><span className="muted small">{a.type}</span></div>)}</div></>}
       {!!node.methods?.length && <><h4>Methods ({node.methods.length})</h4>
@@ -259,7 +261,8 @@ function StepPanel({ node, onDive, onSource }: { node: DNode; onDive: Props['onD
         {node.candidates?.length ? ` Possible targets: ${node.candidates.map((c) => c.split('::').pop()).join(', ')}.` : ''}</p>}
       {node.meta?.line && <div className="kv"><span>Line</span><span>{node.meta.line}</span></div>}
       {node.drill && <button className="btn primary block" onClick={() => onDive(node.drill!)}>Open flowchart</button>}
-      {node.path && <button className="btn block" onClick={() => onSource(node.path!, node.meta?.line)}>View source</button>}
+      {node.path && <button className="btn block" onClick={() => onSource(node.path!, node.meta?.line)} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); onSource(node.path!, node.meta?.line); } }}>View source</button>}
+      {node.description && <p className="node-desc">{node.description}</p>}
     </>
   );
 }
@@ -271,7 +274,8 @@ function FunctionPanel({ node, onDive, onSource }: { node: DNode; onDive: Props[
       <h3>{node.label}</h3>
       <div className="kv"><span>File</span><span className="mono">{node.path}</span></div>
       {node.drill && <button className="btn primary block" onClick={() => onDive(node.drill!)}>Open flowchart</button>}
-      {node.path && <button className="btn block" onClick={() => onSource(node.path!, node.meta?.line, node.meta?.endLine)}>View source</button>}
+      {node.path && <button className="btn block" onClick={() => onSource(node.path!, node.meta?.line, node.meta?.endLine)} onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); onSource(node.path!, node.meta?.line, node.meta?.endLine); } }}>View source</button>}
+      {node.description && <p className="node-desc">{node.description}</p>}
     </>
   );
 }
@@ -288,6 +292,22 @@ function CustomPanel({ node, onSelect }: { node: DNode; onSelect: (id: string | 
         <div className="list">{node.members.map((m) => <div key={m.id} className="list-row static"><span className="mono small">{m.label}</span></div>)}</div></>)}
       {node.planStatus && <div className="muted small">Part of the selected plan.</div>}
       <button className="link-btn plain" onClick={() => onSelect(null)}>Clear selection</button>
+    </>
+  );
+}
+
+/** Several nodes selected with Shift-click: bundle them under a title you choose. */
+function MultiPanel({ d, ids, onBundle, onSelect }: { d: Props['data']['diagram']; ids: string[]; onBundle: (t: string) => void; onSelect: Props['onSelect'] }) {
+  const [title, setTitle] = useState('');
+  return (
+    <>
+      <div className="muted small">Selection</div>
+      <h3>{ids.length} nodes selected</h3>
+      <div className="list">{ids.map((i) => <button key={i} className="list-row" onClick={() => onSelect(i)}><span className="mono">{d.nodes.find((n) => n.id === i)?.label ?? i}</span></button>)}</div>
+      <h4>Bundle them</h4>
+      <input type="text" placeholder="Title for the bundle" value={title} onChange={(e) => setTitle(e.target.value)} />
+      <button className="btn primary block" disabled={!title.trim()} onClick={() => { onBundle(title.trim()); setTitle(''); }}>Bundle {ids.length} nodes</button>
+      <p className="muted small">Shift-click more nodes to add or remove them. The bundle is saved as an edit (an amendment, or the plan you are editing), so it can be undone before saving.</p>
     </>
   );
 }

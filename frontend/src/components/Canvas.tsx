@@ -22,14 +22,43 @@ type Props = {
   diagramComment: Badge | null;           // the small detached node for diagram-level comments (null = no thread yet)
   onBadge: (id: string) => void;          // click a badge: open that node's comments
   onDiagramComment: () => void;
-  kinds: Record<string, { type: string; tags: string[] }>;   // node type and role tags by stable id (drives the icons)
-  groupInfo: Record<string, { label: string; count: number; open: boolean }>;   // bundles: collapsed (a node) or expanded (a frame)
+  kinds: Record<string, { type: string; tags: string[]; role?: string | null }>;   // node type and role tags by stable id (drives the icons)
+  groupInfo: Record<string, { label: string; count: number; open: boolean }>;
+  multi: string[];                 // shift-selected nodes
+  fade: string[];                  // nodes drawn faded (not linked to the selection)
+  isolated: string[];              // unconnected nodes, re-packed into a grid after rendering
+  onMulti: (id: string) => void;   // bundles: collapsed (a node) or expanded (a frame)
 };
 
 const MIN_K = 0.1, MAX_K = 4;
 const NODE_SEL = 'g.node, g.cluster';
+const PAD = 18;
 const STRIP = 64;                          // room above the graph for the diagram-comment node
 const SVGNS = 'http://www.w3.org/2000/svg';
+/** Mermaid puts unconnected nodes in one long row. Re-pack them into a roughly square grid (below the connected part, if any). */
+function packIsolated(root: SVGSVGElement, ids: Set<string>, stableIdOf: (el: Element) => string | null) {
+  try {
+    const all = Array.from(root.querySelectorAll(NODE_SEL)) as SVGGraphicsElement[];
+    const nodes = all.filter((n) => { const id = stableIdOf(n); return !!id && ids.has(id); });
+    if (nodes.length < 4) return;
+    const boxes = nodes.map((n) => n.getBBox());
+    const gap = 28;
+    const cw = Math.max(...boxes.map((b) => b.width)) + gap, ch = Math.max(...boxes.map((b) => b.height)) + gap;
+    const hasOthers = all.length > nodes.length;
+    nodes.forEach((n) => { n.style.display = 'none'; });
+    const rest = hasOthers ? root.getBBox() : null;
+    nodes.forEach((n) => { n.style.display = ''; });
+    const cols = Math.max(2, Math.ceil(Math.sqrt((nodes.length * ch) / cw)));
+    const ox = rest ? rest.x : 0, oy = rest ? rest.y + rest.height + 60 : 0;
+    nodes.forEach((n, i) => {
+      const b = boxes[i];
+      const x = ox + (i % cols) * cw + (cw - gap - b.width) / 2, y = oy + Math.floor(i / cols) * ch + (ch - gap - b.height) / 2;
+      n.setAttribute('transform', `translate(${x - b.x},${y - b.y})`);
+    });
+    const bb = root.getBBox();
+    root.setAttribute('viewBox', `${bb.x - 20} ${bb.y - 20} ${bb.width + 40} ${bb.height + 40}`);
+  } catch { /* leave Mermaid's own layout */ }
+}
 function mk(tag: string, attrs: Record<string, string | number>, text?: string): SVGElement {
   const e = document.createElementNS(SVGNS, tag);
   for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
@@ -38,7 +67,7 @@ function mk(tag: string, attrs: Record<string, string | number>, text?: string):
 }
 
 const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
-  const { svg, idMap, selectedId, highlightId, nodeClasses, focusNonce, fitKey, onSelect, onOpen, actionsFor, badges, marks, diagramComment, onBadge, onDiagramComment, kinds, groupInfo } = props;
+  const { svg, idMap, selectedId, highlightId, nodeClasses, focusNonce, fitKey, onSelect, onOpen, actionsFor, badges, marks, diagramComment, onBadge, onDiagramComment, kinds, groupInfo, multi, fade, isolated, onMulti } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [t, setT] = useState<T>({ x: 0, y: 0, k: 1 });
@@ -48,6 +77,7 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
   const [view, setView] = useState({ w: 0, h: 0 });
   const lastFit = useRef<string | null>(null);
   const drag = useRef<{ sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
+  const isolatedRef = useRef<string[]>([]); isolatedRef.current = isolated;
   const [domVersion, setDomVersion] = useState(0);     // bumped after each SVG injection so overlays redraw on the new DOM
   const [miniSvg, setMiniSvg] = useState('');
   const strip = !!diagramComment;
@@ -73,12 +103,14 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
     host.innerHTML = svg;
     const el = host.querySelector('svg');
     if (!el) { setSize(null); return; }
+    if (isolatedRef.current.length) packIsolated(el, new Set(isolatedRef.current), stableIdOf);
     const vb = el.viewBox?.baseVal;
     let w = vb && vb.width ? vb.width : el.getBoundingClientRect().width;
     let h = vb && vb.height ? vb.height : el.getBoundingClientRect().height;
-    if (strip && vb && vb.width) {   // grow the canvas upwards to make room for the diagram-comment node
-      el.setAttribute('viewBox', `${vb.x} ${vb.y - STRIP} ${vb.width} ${vb.height + STRIP}`);
-      h += STRIP;
+    if (vb && vb.width) {   // breathing room all round (type icons sit on node corners and were clipped at the border), plus the comment strip
+      const top = PAD + (strip ? STRIP : 0);
+      el.setAttribute('viewBox', `${vb.x - PAD} ${vb.y - top} ${vb.width + 2 * PAD} ${vb.height + top + PAD}`);
+      w += 2 * PAD; h += top + PAD;
     }
     el.setAttribute('width', String(w));
     el.setAttribute('height', String(h));
@@ -132,18 +164,18 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
 
   useImperativeHandle(ref, () => ({ fit, zoomBy: (f: number) => zoomAt(f) }), [fit, zoomAt]);
 
-  // ---- wheel: Ctrl/Cmd (or trackpad pinch) zooms, plain scroll pans ----
+  // ---- wheel zooms around the cursor; Shift + wheel or sideways scroll pans ----
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       setHover(null);
-      if (e.ctrlKey || e.metaKey) {
-        const r = el.getBoundingClientRect();
-        zoomAt(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top);
+      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {   // sideways scroll (or Shift + wheel) pans; the wheel itself zooms
+        setT((p) => ({ ...p, x: p.x - (e.deltaX || e.deltaY), y: p.y }));
       } else {
-        setT((p) => ({ ...p, x: p.x - e.deltaX, y: p.y - e.deltaY }));
+        const r = el.getBoundingClientRect();
+        zoomAt(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0025)), e.clientX - r.left, e.clientY - r.top);
       }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -156,11 +188,12 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
     if (!host) return;
     host.querySelectorAll(NODE_SEL).forEach((n) => {
       const sid = stableIdOf(n);
-      n.classList.toggle('ar-selected', !!sid && sid === selectedId);
+      n.classList.toggle('ar-selected', !!sid && (sid === selectedId || multi.includes(sid)));
+      n.classList.toggle('ar-faded', !!sid && fade.includes(sid));
       n.classList.toggle('ar-highlight', !!sid && sid === highlightId);
       for (const c of ['edge', 'unresolved', 'focus', 'plan-added', 'plan-changed', 'diff-added', 'diff-removed', 'diff-changed', 'custom', 'group', 'empty']) n.classList.toggle('ar-' + c, !!sid && !!nodeClasses[sid]?.includes(c));
     });
-  }, [svg, selectedId, highlightId, nodeClasses, stableIdOf]);
+  }, [svg, selectedId, highlightId, nodeClasses, stableIdOf, multi, fade]);
 
   // ---- comment badges, tag pills, note markers, diagram-comment node (drawn over the SVG, never part of the Mermaid text) ----
   useEffect(() => {
@@ -201,8 +234,8 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
           title.appendChild(mk('title', {}, tip));
           g.appendChild(title);
         } else icon('group', tip, bb.x + 2, bb.y + 2);
-      } else if (kind) {
-        const ic = iconFor(kind.type, kind.tags);
+      } else if (kind && kind.type !== 'step') {   // flowchart shapes already say what a step is
+        const ic = iconFor(kind.type, kind.tags, kind.role);
         icon(ic.key, ic.label, bb.x + 2, bb.y + 2);
       }
       if (b && (b.open || b.resolved)) {
@@ -275,6 +308,7 @@ const Canvas = forwardRef<CanvasHandle, Props>(function Canvas(props, ref) {
     const el = e.target as Element;
     if (el.closest('.ar-dc')) { onDiagramComment(); return; }
     const sid = stableIdOf(el);
+    if (sid && e.shiftKey) { onMulti(sid); return; }   // Shift-click builds a multi-selection
     onSelect(sid);
     if (sid && el.closest('.ar-badge')) onBadge(sid);
   };
