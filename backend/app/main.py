@@ -1,11 +1,14 @@
 """FastAPI app. Run from the repo root with `python run.py` (see README)."""
 from __future__ import annotations
+import base64
+import os
+import secrets
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
@@ -14,6 +17,23 @@ from .ids import mermaid_id
 
 app = FastAPI(title="Ariadne demo API")
 _views_cache: dict[tuple, levels.Views] = {}
+
+# "name:password" pairs separated by commas. Unset (e.g. local dev) means no login.
+_users = [u.strip().encode() for u in os.environ.get("ARIADNE_USERS", "").split(",") if u.strip()]
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    if not _users or request.url.path == "/api/health":
+        return await call_next(request)
+    scheme, _, encoded = request.headers.get("authorization", "").partition(" ")
+    try:
+        given = base64.b64decode(encoded) if scheme.lower() == "basic" else b""
+    except ValueError:
+        given = b""
+    if any(secrets.compare_digest(given, u) for u in _users):
+        return await call_next(request)
+    return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="Ariadne"'})
 
 
 class UrlBody(BaseModel):
