@@ -1,8 +1,11 @@
 """FastAPI app. Run from the repo root with `python run.py` (see README)."""
 from __future__ import annotations
 import base64
+import logging
 import os
 import secrets
+import sys
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,22 +21,53 @@ from .ids import mermaid_id
 app = FastAPI(title="Ariadne demo API")
 _views_cache: dict[tuple, levels.Views] = {}
 
+# Access log, written to stdout (shown on the host's log page). Never log passwords or the Authorization header.
+log = logging.getLogger("ariadne.access")
+log.setLevel(logging.INFO)
+log.propagate = False
+if not log.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+    log.addHandler(_handler)
+
 # "name:password" pairs separated by commas. Unset (e.g. local dev) means no login.
 _users = [u.strip().encode() for u in os.environ.get("ARIADNE_USERS", "").split(",") if u.strip()]
+_seen_logins: set[tuple[str, str]] = set()
 
 
 @app.middleware("http")
-async def require_login(request: Request, call_next):
-    if not _users or request.url.path == "/api/health":
+async def login_and_log(request: Request, call_next):
+    path = request.scope["path"]      # the path the router matches; request.url is rebuilt from the Host header
+    if path == "/api/health":
         return await call_next(request)
-    scheme, _, encoded = request.headers.get("authorization", "").partition(" ")
+    # first X-Forwarded-For entry is the original client behind a proxy; a client can fake it, so treat it as a hint
+    ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+          or (request.client.host if request.client else "-"))
+    user = "-"
+    if _users:
+        scheme, _, encoded = request.headers.get("authorization", "").partition(" ")
+        try:
+            given = base64.b64decode(encoded) if scheme.lower() == "basic" else b""
+        except ValueError:
+            given = b""
+        name = given.split(b":", 1)[0].decode(errors="replace")[:64]
+        if not any(secrets.compare_digest(given, u) for u in _users):
+            if given:      # a request without credentials is just the browser before it shows the prompt
+                log.warning("login failed user=%r ip=%r", name, ip)
+            return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="Ariadne"'})
+        user = name
+        if (user, ip) not in _seen_logins:     # Basic auth has no login event: report the first request instead
+            _seen_logins.add((user, ip))
+            log.info("login user=%r ip=%r", user, ip)
+    request.state.user = user
+    started, status = time.perf_counter(), 500
     try:
-        given = base64.b64decode(encoded) if scheme.lower() == "basic" else b""
-    except ValueError:
-        given = b""
-    if any(secrets.compare_digest(given, u) for u in _users):
-        return await call_next(request)
-    return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="Ariadne"'})
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        log.info("request user=%r ip=%r method=%s path=%r status=%d ms=%d",
+                 user, ip, request.method, path, status, (time.perf_counter() - started) * 1000)
 
 
 class UrlBody(BaseModel):
@@ -170,11 +204,12 @@ async def preflight(body: UrlBody):
 
 
 @app.post("/api/ingest")
-async def start_ingest(body: UrlBody):
+async def start_ingest(body: UrlBody, request: Request):
     info = await preflight(body)
     if info["large"] and not body.confirmed:
         raise HTTPException(409, {"needsConfirmation": True, **info})
     meta = {k: info[k] for k in ("owner", "repo", "branch", "commit", "sizeMb")}
+    log.info("analysis started user=%r repo=%r sizeMb=%s", request.state.user, f"{meta['owner']}/{meta['repo']}", meta["sizeMb"])
     return ingest.start_job(meta).to_dict()
 
 
@@ -500,7 +535,7 @@ def put_tags(owner: str, repo: str, element_id: str, body: TagsBody, plan: str |
 
 # ---------------------------------------------------------------- updating a repo (spec section 10)
 @app.post("/api/repos/{owner}/{repo}/update")
-async def update_repo(owner: str, repo: str):
+async def update_repo(owner: str, repo: str, request: Request):
     """Check for a newer commit. Same commit: nothing happens. Otherwise start an update job that re-fetches the snapshot and
     re-parses only the changed files (full re-parse when GitHub's compare cannot be used). Saved work is never rewritten."""
     model = _model(owner, repo)
@@ -515,6 +550,7 @@ async def update_repo(owner: str, repo: str):
     if latest == meta["commit"]:
         return {"upToDate": True, "job": None, "summary": None}
     info = await github.compare(owner, repo, meta["commit"], latest)
+    log.info("update started user=%r repo=%r", request.state.user, f"{owner}/{repo}")
     job = ingest.start_update(meta, model, latest, info)
     return {"upToDate": False, "job": job.to_dict(), "summary": None}
 
