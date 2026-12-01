@@ -476,11 +476,6 @@ def put_tags(owner: str, repo: str, element_id: str, body: TagsBody, plan: str |
     return _annotations_payload(owner, repo, plan)
 
 
-# Serve the built frontend (npm run build) from the same port when present.
-_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-if _dist.exists():
-    from fastapi.staticfiles import StaticFiles
-    app.mount("/", StaticFiles(directory=_dist, html=True), name="frontend")
 
 
 # ---------------------------------------------------------------- updating a repo (spec section 10)
@@ -608,3 +603,9 @@ def export_mermaid(owner: str, repo: str, view: str = "current"):
                                  headers={"Content-Disposition": f'attachment; filename="{owner}__{repo}.mermaid.md"'})
     except KeyError:
         raise HTTPException(404, "No such plan")
+
+# Serve the built frontend (npm run build) from the same port when present.
+_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if _dist.exists():
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=_dist, html=True), name="frontend")
