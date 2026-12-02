@@ -32,7 +32,7 @@ async function svgToPng(svg: string, dark: boolean): Promise<Blob> {
     const c = document.createElement('canvas');
     c.width = Math.round(w * scale); c.height = Math.round(h * scale);
     const ctx = c.getContext('2d')!;
-    ctx.fillStyle = dark ? '#28282b' : '#f6efe1'; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.fillStyle = dark ? '#28282b' : '#fcf7ee'; ctx.fillRect(0, 0, c.width, c.height);
     ctx.drawImage(img, 0, 0, c.width, c.height);
     return await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('PNG export failed (the image may be too large).'))), 'image/png'));
   } finally { URL.revokeObjectURL(url); }

@@ -44,6 +44,13 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
     const q = new URLSearchParams({ path, ...(start ? { start: String(start) } : {}), ...(end ? { end: String(end) } : {}) });
     window.open(`${location.pathname}#/source/${enc(owner)}/${enc(repo)}?${q}`, '_blank', 'popup,width=980,height=780');
   };
+  // "Previous view" follows the browser history (the leave-with-unsaved-edits guard still applies); with no history, go up one level
+  const goPrevious = () => {
+    const crumbs = data?.breadcrumb ?? [];
+    if (history.length > 1) history.back();
+    else if (crumbs.length > 1) onNavigate(crumbs[crumbs.length - 2].id);
+    else onHome();
+  };
   const showSource = (path: string, start?: number, end?: number) => {
     if (popNext.current) { popNext.current = false; popOut(path, start, end); } else setSource({ path, start, end });
   };
@@ -210,8 +217,12 @@ export default function RepoView({ owner, repo, diagramId, dark, ceilingVersion,
   return (
     <div className="repo-view">
       <header className="repo-header">
-        <button className="icon-btn" title="Back to repositories" aria-label="Back" onClick={onHome}>‹</button>
+        <div className="nav-btns">
+          <button className="icon-btn" title="Previous view" aria-label="Previous view" onClick={goPrevious}>‹</button>
+          <button className="icon-btn" title="All repositories" aria-label="All repositories" onClick={onHome}>⌂</button>
+        </div>
         <h2>{d ? d.title.replace(/\s*\([^)]*\)\s*$/, '') : 'Loading…'}</h2>
+        <span />
       </header>
       <div className="crumbs-bar">
         <nav className="crumbs">

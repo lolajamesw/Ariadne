@@ -6,7 +6,7 @@ import type { Job, RepoMeta } from '../types';
 type Props = { repos: RepoMeta[]; dark: boolean; onOpen: (r: { owner: string; repo: string }) => void; onChanged: () => void };
 
 export default function Home({ repos, dark, onOpen, onChanged }: Props) {
-  const [url, setUrl] = useState('');
+  const [url, setUrl] = useState('https://github.com/pyenthusiasts/Bank-Management-OOP');   // demo: prefilled
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<any>(null);
@@ -40,7 +40,7 @@ export default function Home({ repos, dark, onOpen, onChanged }: Props) {
 
   return (
     <div className="home">
-      <h1>Find your way through any codebase.</h1>
+      <h1>Ariadne, a thread through complexity</h1>
       <p className="muted">Paste a public GitHub repository and Ariadne draws the map: components, files, and classes, one layer at a time.</p>
 
       <div className="card start">

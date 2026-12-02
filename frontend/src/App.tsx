@@ -119,7 +119,7 @@ export default function App() {
   }
   return (
     <div className="app">
-      <Sidebar repos={repos} current={current} onHome={home} onOpen={(r) => go(r.owner, r.repo)}
+      <Sidebar repos={repos} current={current} diagramId={route ? currentDiagram : null} onHome={home} onOpen={(r) => go(r.owner, r.repo)}
                onHelp={() => setModal('help')} onPrefs={() => setModal('prefs')}
                search={<Search repo={route} currentDiagramId={route ? currentDiagram : null} onPick={pick} annotVersion={annotVersion} />} />
       <main className="main">

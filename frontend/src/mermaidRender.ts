@@ -19,7 +19,7 @@ function configure(theme: 'light' | 'dark') {
           lineColor: '#bfae9f', secondaryColor: '#2c2c30', tertiaryColor: '#1d1d1f', clusterBkg: '#242427', clusterBorder: '#5c5853',
           edgeLabelBackground: '#28282b', fontFamily: 'Inter, system-ui, sans-serif' }
       : { background: '#fcf7ee', primaryColor: '#fbf6ea', primaryTextColor: '#2d2320', primaryBorderColor: '#b49a76',
-          lineColor: '#8a5a4a', secondaryColor: '#f0e6d2', tertiaryColor: '#e8dcc6', clusterBkg: '#f2ece1', clusterBorder: '#c7b48f',
+          lineColor: '#8a5a4a', secondaryColor: '#f0e6d2', tertiaryColor: '#e8dcc6', clusterBkg: '#f1e8d5', clusterBorder: '#c7b48f',
           edgeLabelBackground: '#f6efe1', fontFamily: 'Inter, system-ui, sans-serif' },
     themeCSS: '.node rect, .cluster rect, .classGroup rect { rx: 10px; ry: 10px; } .edgeLabel p, .edgeLabel span.edgeLabel, .edgeLabel .label span { padding: 3px 12px; border-radius: 999px; }',   // rounded corners, also in exported SVG/PNG
     flowchart: { htmlLabels: true, curve: 'basis', nodeSpacing: 36, rankSpacing: 54, padding: 14, useMaxWidth: false },

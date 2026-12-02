@@ -109,3 +109,7 @@ Production-style: `cd frontend && npm run build`; the backend then serves `front
 * Bundles by hand: Shift-click nodes, give a title, Bundle. Saved as an `add_group` edit (amendment or plan), undoable before saving.
 * Not done yet: grouping by matching classification and centring main/init/index, conditional labels on call-graph edges, fading edges (only nodes fade), and rounding the top corners of the bundle node.
 * Tests: `python tests/test_classify.py` added; the stub/docstring extraction is unit-tested with stub nodes, not against real tree-sitter output.
+
+## Hosting: login and access log (from your commits)
+* `ARIADNE_USERS="name:password,name2:password2"` turns on HTTP Basic login for everything except `/api/health`; unset (local dev) means no login. Logins, failed logins, requests, analyses and updates are written to stdout (`ariadne.access`); passwords and the Authorization header are never logged.
+* The built frontend (`frontend/dist`) is mounted last in `main.py`: a `/` mount swallows every route registered after it, so it must stay at the end of the file when you add endpoints.

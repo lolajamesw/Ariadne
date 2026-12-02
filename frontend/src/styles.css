@@ -71,7 +71,8 @@ input[type=text], .start input { flex: 1; padding: 9px 11px; border: 1px solid v
 
 /* repo view */
 .repo-view { display: flex; flex-direction: column; height: 100%; }
-.repo-header { display: flex; gap: 12px; align-items: center; padding: 10px 18px 6px; background: var(--panel); }
+.repo-header { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; padding: 10px 18px 6px; background: var(--panel); }
+.repo-header .nav-btns { display: flex; gap: 4px; } .repo-header h2 { text-align: center; }
 .repo-title { flex: 1; min-width: 0; } .repo-title h2 { margin-top: 2px; } .branch { color: var(--accent); }
 .crumbs-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 18px 8px; background: var(--panel); border-bottom: 1px solid var(--border); position: relative; }
 .crumbs { font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .crumb-repo { color: var(--muted); }

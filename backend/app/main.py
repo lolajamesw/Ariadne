@@ -70,6 +70,7 @@ async def login_and_log(request: Request, call_next):
                  user, ip, request.method, path, status, (time.perf_counter() - started) * 1000)
 
 
+
 class UrlBody(BaseModel):
     url: str
     confirmed: bool = False
@@ -529,6 +530,7 @@ def put_tags(owner: str, repo: str, element_id: str, body: TagsBody, plan: str |
     _mutate(lambda: annotations.set_tags(notes, unquote(element_id), body.tags))
     storage.save_notes(owner, repo, notes)
     return _annotations_payload(owner, repo, plan)
+
 
 
 
